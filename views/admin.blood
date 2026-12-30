@@ -3,10 +3,11 @@ namespace blood_wishlist
 // HTML views: admin (spaces, people, settings, backup).
 
 pub fn admin_tabs(active: str) -> str {
-    let tabs = [("spaces", "Spaces", "/admin/spaces"), ("invitations", "Invitations", "/admin/invitations"), ("users", "People", "/admin/users"), ("settings", "Settings", "/admin/settings"), ("backup", "Backup", "/admin/backup")]
+    let tabs = [("spaces", "Spaces", "/admin/spaces", "house"), ("invitations", "Invitations", "/admin/invitations", "mail"), ("users", "People", "/admin/users", "users"), ("settings", "Settings", "/admin/settings", "sliders"), ("backup", "Backup", "/admin/backup", "archive")]
     let out = ""
-    for (key, label, href) in tabs {
-        out.push("<a class=\"admin-tab ${if key == active { "is-active" } else { "" }}\" href=\"${href}\">${esc(label)}</a>")
+    for (key, label, href, icon_name) in tabs {
+        let current = if key == active { " aria-current=\"page\"" } else { "" }
+        out.push("<a href=\"${href}\"${current}>${icon_labeled(icon_name, label)}</a>")
     }
     out
 }

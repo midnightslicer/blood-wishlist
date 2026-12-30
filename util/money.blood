@@ -3,23 +3,32 @@ namespace blood_wishlist
 // Utilities: money amounts (cents) and price text.
 
 pub fn money(cents: i64) -> str {
-    let dollars = cents / 100
-    let frac = cents % 100
-    if frac == 0 {
-        let out = "$"
-        out.push("$dollars")
-        out
-    } else if frac < 10 {
-        let out = "$"
-        out.push("$dollars")
-        out.push(".0$frac")
-        out
-    } else {
-        let out = "$"
-        out.push("$dollars")
-        out.push(".$frac")
-        out
+    let neg = cents < 0
+    let abs_cents: i64 = if neg { -cents } else { cents }
+    let dollars = abs_cents / 100
+    let frac = abs_cents % 100
+    let digits = "0123456789"
+    let reversed = ""
+    let mut_dollars = dollars
+    while mut_dollars > 0 {
+        reversed.push_char(char_of_byte(digits.byte((mut_dollars % 10).to_u64())))
+        mut_dollars /= 10
     }
+    if dollars == 0 { reversed.push_char(char_of_byte(digits.byte(0))) }
+    let out = ""
+    if neg { out.push("-") }
+    out.push("$")
+    let n = reversed.len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        out.push_char(char_of_byte(reversed.byte(i)))
+        if i > 0 && i % 3 == 0 { out.push(",") }
+    }
+    out.push_char(char_of_byte(46))
+    out.push_char(char_of_byte(digits.byte((frac / 10).to_u64())))
+    out.push_char(char_of_byte(digits.byte((frac % 10).to_u64())))
+    out
 }
 
 pub enum PriceRead {

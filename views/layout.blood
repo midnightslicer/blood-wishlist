@@ -92,7 +92,7 @@ pub fn layout(mut db: bsqlite.Database, secret: str, user: Option<User>, path: s
         let admin_link = if u.admin { "<a href=\"/admin\">${icon_labeled("shield", "Admin")}</a>" } else { "" }
         "<a class=\"nav-brand\" href=\"/\" title=\"Everyone's lists\" ${if home_current { "aria-current=\"page\"" } else { "" }}>${icon("gift")}<span>${esc(name)}</span></a>
         <div class=\"nav-links\">
-          <a href=\"/\" ${if home_current { "aria-current=\"page\"" } else { "" }}>Users Everyone</a>
+          <a href=\"/\" ${if home_current { "aria-current=\"page\"" } else { "" }}>${icon_labeled("users", "Everyone")}</a>
           <a href=\"/wishes\" ${if list_current { "aria-current=\"page\"" } else { "" }}>${icon_labeled("gift", "My list")}</a>
           <a href=\"/shopping\" ${if shop_current { "aria-current=\"page\"" } else { "" }}>${icon_labeled("shopping_bag", "Shopping")}</a>
         </div>

@@ -8,9 +8,14 @@ test "price parsing" {
     assert match parse_price("") { .Blank => true, _ => false }
     assert match parse_price("abc") { .Unreadable => true, _ => false }
     assert match parse_price("1.234") { .Unreadable => true, _ => false }
-    assert money(2500) == "$25"
+    assert money(2500) == "$25.00"
     assert money(2499) == "$24.99"
     assert money(5) == "$0.05"
+    assert money(0) == "$0.00"
+    assert money(100000) == "$1,000.00"
+    assert money(10000000) == "$100,000.00"
+    assert money(123456789) == "$1,234,567.89"
+    assert money(-250) == "-$2.50"
 }
 
 test "dates round trip" {
@@ -86,4 +91,19 @@ test "parse multipart file only" {
     assert parts.len() == 1
     assert parts[0].name == "file"
     assert parts[0].filename == .Some("w.csv")
+}
+
+test "theme from hex" {
+    assert match oklch_from_hex("#ef4444") { .Some(o) => (o.l - 0.6368).abs() < 0.01 && (o.c - 0.2078).abs() < 0.01 && (o.h - 25.3).abs() < 1.0, _ => false }
+    assert match oklch_from_hex("#ffffff") { .Some(o) => (o.l - 1.0).abs() < 0.01, _ => false }
+    assert match oklch_from_hex("#000000") { .Some(o) => (o.l - 0.0).abs() < 0.01 && (o.c - 0.0).abs() < 0.01, _ => false }
+    assert oklch_contrast("#000000", "#ffffff") > 19.0
+    assert oklch_contrast("#ef4444", "#ffffff") > 3.0 && oklch_contrast("#ef4444", "#ffffff") < 6.0
+    assert contrast_color("#ffffff") == "#111827"
+    assert contrast_color("#000000") == "#ffffff"
+    assert contrast_color("#ef4444") == "#ffffff"
+    let css = theme_css("#ef4444")
+    assert !css.contains("--accent:#000000")
+    assert !css.contains("--accent:#f8f8f8")
+    assert css.contains("--accent-soft:rgba(")
 }

@@ -18,6 +18,7 @@
 .danger-zone { margin-top: 0; padding: var(--card-pad); border-color: var(--border); }
 .danger-zone p { flex: 0 1 auto; }
 .danger-zone strong { color: inherit; }
+form .flash-alert { margin-bottom: 1rem; }
 
 /* ---------- Palette & tokens ---------- */
 :root {

@@ -99,9 +99,9 @@ pub fn contrast_color(hex: str) -> str {
     let h = hex.trim()
     let h = if h.starts_with("#") { h[1..h.len()].clone() } else { h }
     if h.len() != 6 { return "#ffffff" }
-    let r = parse_hex_u64("0x$h[0..2]") ?? return "#ffffff"
-    let g = parse_hex_u64("0x$h[2..4]") ?? return "#ffffff"
-    let b = parse_hex_u64("0x$h[4..6]") ?? return "#ffffff"
+    let r = parse_hex_u64("0x${h[0..2]}") ?? return "#ffffff"
+    let g = parse_hex_u64("0x${h[2..4]}") ?? return "#ffffff"
+    let b = parse_hex_u64("0x${h[4..6]}") ?? return "#ffffff"
     let lum = (0.2126 * r.to_f64() + 0.7152 * g.to_f64() + 0.0722 * b.to_f64()) / 255.0
     if lum > 0.55 { "#111827" } else { "#ffffff" }
 }

@@ -1,5 +1,6 @@
 namespace blood_wishlist
 
+@derive(std.Show)
 pub struct Oklch {
     l: f64,
     c: f64,
@@ -15,7 +16,7 @@ fn gamma_channel(channel: f64) -> f64 {
 }
 
 fn hex_byte(h: str, at: u64) -> f64 {
-    (parse_hex_u64("0x$h[at..at + 2]") ?? 0).to_f64() / 255.0
+    (parse_hex_u64("0x${h[at..at + 2]}") ?? 0).to_f64() / 255.0
 }
 
 pub fn oklch_from_hex(hex: str) -> Option<Oklch> {
@@ -79,9 +80,9 @@ pub fn oklch_to_hex(lightness: f64, chroma: f64, hue: f64) -> str {
 pub fn oklch_rgba(hex: str, alpha: f64) -> str {
     let h = hex.trim()
     let h = if h.starts_with("#") { h[1..h.len()].clone() } else { h }
-    let r = parse_hex_u64("0x$h[0..2]") ?? 0
-    let g = parse_hex_u64("0x$h[2..4]") ?? 0
-    let b = parse_hex_u64("0x$h[4..6]") ?? 0
+    let r = parse_hex_u64("0x${h[0..2]}") ?? 0
+    let g = parse_hex_u64("0x${h[2..4]}") ?? 0
+    let b = parse_hex_u64("0x${h[4..6]}") ?? 0
     "rgba($r, $g, $b, $alpha)"
 }
 

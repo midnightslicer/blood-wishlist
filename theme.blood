@@ -1,0 +1,155 @@
+namespace blood_wishlist
+
+pub struct Oklch {
+    l: f64,
+    c: f64,
+    h: f64,
+}
+
+fn linear_channel(channel: f64) -> f64 {
+    if channel <= 0.04045 { channel / 12.92 } else { std.f64.pow((channel + 0.055) / 1.055, 2.4) }
+}
+
+fn gamma_channel(channel: f64) -> f64 {
+    if channel <= 0.0031308 { channel * 12.92 } else { 1.055 * std.f64.pow(channel, 1.0 / 2.4) - 0.055 }
+}
+
+fn hex_byte(h: str, at: u64) -> f64 {
+    (parse_hex_u64("0x$h[at..at + 2]") ?? 0).to_f64() / 255.0
+}
+
+pub fn oklch_from_hex(hex: str) -> Option<Oklch> {
+    let h = hex.trim()
+    let h = if h.starts_with("#") { h[1..h.len()].clone() } else { h }
+    if h.len() != 6 { return .None }
+    let r = linear_channel(hex_byte(h, 0))
+    let g = linear_channel(hex_byte(h, 2))
+    let b = linear_channel(hex_byte(h, 4))
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+    let a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    let bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    .Some(Oklch { l: lightness, c: std.f64.hypot(a, bb), h: std.f64.rem_euclid(std.f64.atan2(bb, a) * 180.0 / std.f64.PI, 360.0) })
+}
+
+fn rgb_of(lightness: f64, chroma: f64, hue: f64) -> (f64, f64, f64) {
+    let rad = hue * std.f64.PI / 180.0
+    let a = chroma * std.f64.cos(rad)
+    let b = chroma * std.f64.sin(rad)
+    let l = std.f64.pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3.0)
+    let m = std.f64.pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3.0)
+    let s = std.f64.pow(lightness - 0.0894841775 * a - 1.2914855480 * b, 3.0)
+    (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+     -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+     -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+}
+
+fn in_gamut(rgb: (f64, f64, f64)) -> bool {
+    rgb.0 >= -0.0001 && rgb.0 <= 1.0001 && rgb.1 >= -0.0001 && rgb.1 <= 1.0001 && rgb.2 >= -0.0001 && rgb.2 <= 1.0001
+}
+
+fn hex2(v: u64) -> str {
+    let d = "0123456789abcdef"
+    let s = ""
+    s.push_char(char_of_byte(d.byte(v / 16)))
+    s.push_char(char_of_byte(d.byte(v % 16)))
+    s
+}
+
+pub fn oklch_to_hex(lightness: f64, chroma: f64, hue: f64) -> str {
+    let l = std.f64.clamp(lightness, 0.0, 1.0)
+    let rgb = rgb_of(l, chroma, hue)
+    if !in_gamut(rgb) {
+        let low: f64 = 0.0
+        let high: f64 = chroma
+        for _ in 0..12 {
+            let mid = (low + high) / 2.0
+            if in_gamut(rgb_of(l, mid, hue)) { low = mid } else { high = mid }
+        }
+        rgb = rgb_of(l, low, hue)
+    }
+    let r = std.f64.round(gamma_channel(std.f64.clamp(rgb.0, 0.0, 1.0)) * 255.0).to_u64()
+    let g = std.f64.round(gamma_channel(std.f64.clamp(rgb.1, 0.0, 1.0)) * 255.0).to_u64()
+    let b = std.f64.round(gamma_channel(std.f64.clamp(rgb.2, 0.0, 1.0)) * 255.0).to_u64()
+    "#${hex2(r)}${hex2(g)}${hex2(b)}"
+}
+
+pub fn oklch_rgba(hex: str, alpha: f64) -> str {
+    let h = hex.trim()
+    let h = if h.starts_with("#") { h[1..h.len()].clone() } else { h }
+    let r = parse_hex_u64("0x$h[0..2]") ?? 0
+    let g = parse_hex_u64("0x$h[2..4]") ?? 0
+    let b = parse_hex_u64("0x$h[4..6]") ?? 0
+    "rgba($r, $g, $b, $alpha)"
+}
+
+fn oklch_luminance(hex: str) -> f64 {
+    let h = hex.trim()
+    let h = if h.starts_with("#") { h[1..h.len()].clone() } else { h }
+    0.2126 * linear_channel(hex_byte(h, 0)) + 0.7152 * linear_channel(hex_byte(h, 2)) + 0.0722 * linear_channel(hex_byte(h, 4))
+}
+
+pub fn oklch_contrast(hex_a: str, hex_b: str) -> f64 {
+    let a = oklch_luminance(hex_a)
+    let b = oklch_luminance(hex_b)
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub struct Theme {
+    base: Oklch,
+    tint_hue: f64,
+}
+
+pub fn theme_for(hex: str) -> Option<Theme> {
+    let base = oklch_from_hex(hex) ?? return .None
+    .Some(Theme { base, tint_hue: if base.c < 0.03 { 262.0 } else { base.h } })
+}
+
+fn theme_tint(t: Theme, lightness: f64, chroma: f64) -> str {
+    let strength = if t.base.c < 0.03 { 0.6 } else { 1.0 }
+    oklch_to_hex(lightness, chroma * strength, t.tint_hue)
+}
+
+fn theme_readable(t: Theme, on: str, from: f64, step: f64) -> str {
+    let lightness = from
+    let hex = oklch_to_hex(lightness, t.base.c, t.base.h)
+    while oklch_contrast(hex, on) < 4.6 && lightness > 0.05 && lightness < 0.98 {
+        lightness += step
+        hex = oklch_to_hex(lightness, t.base.c, t.base.h)
+    }
+    hex
+}
+
+fn theme_shade(hex: str, delta: f64) -> str {
+    let original = hex
+    match oklch_from_hex(hex.clone()) {
+        .Some(base) => oklch_to_hex(base.l + delta, base.c, base.h),
+        .None => original.clone(),
+    }
+}
+
+/// The `<style>` token block printed after the stylesheets, light then dark.
+pub fn theme_css(hex: str) -> str {
+    let .Some(t) = theme_for(hex) else { return "" }
+    let bg_light = theme_tint(t, 0.972, 0.010)
+    let accent_light = theme_readable(t, bg_light, std.f64.min(t.base.l, 0.62), -0.01)
+    let light = "--bg:${bg_light};--surface-sunken:${theme_tint(t, 0.983, 0.007)};--border:${theme_tint(t, 0.926, 0.012)};--border-strong:${theme_tint(t, 0.872, 0.016)};--accent:${accent_light};--accent-hover:${theme_shade(accent_light, -0.06)};--accent-soft:${oklch_to_hex(0.957, std.f64.min(t.base.c * 0.3, 0.035), t.base.h)};--accent-fg:#ffffff"
+    let bg_dark = theme_tint(t, 0.172, 0.012)
+    let accent_dark = theme_readable(t, bg_dark, std.f64.max(t.base.l, 0.74), 0.01)
+    let dark = "--bg:${bg_dark};--surface:${theme_tint(t, 0.215, 0.015)};--surface-sunken:${theme_tint(t, 0.245, 0.017)};--border:${theme_tint(t, 0.298, 0.019)};--border-strong:${theme_tint(t, 0.372, 0.022)};--accent:${accent_dark};--accent-hover:${theme_shade(accent_dark, 0.05)};--accent-soft:${oklch_rgba(accent_dark, 0.16)};--accent-fg:${bg_dark}"
+    ":root{${light}}@media (prefers-color-scheme: dark){:root{${dark}}}"
+}
+
+pub fn theme_surface(hex: str, dark: bool) -> str {
+    if dark {
+        match theme_for(hex) {
+            .Some(t) => theme_tint(t, 0.215, 0.015),
+            .None => "#171d26",
+        }
+    } else {
+        "#ffffff"
+    }
+}

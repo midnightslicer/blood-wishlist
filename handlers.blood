@@ -1,0 +1,480 @@
+namespace blood_wishlist
+
+// Page handlers: home, wishes, people, shopping, shared lists, import,
+// photos, wreaths, space invitations. Auth/account/admin live in
+// auth_handlers.blood. Every handler opens nothing itself: the caller
+// passes a Ctx whose DB is closed after dispatch.
+
+fn need_user(mut ctx: Ctx) -> Option<User> {
+    match ctx.user { .Some(u) => .Some(u.clone()), .None => .None }
+}
+
+fn back_or(mut ctx: Ctx, fallback: str) -> str {
+    if ctx.referer.starts_with("/") && !ctx.referer.contains("..") { ctx.referer.clone() } else { fallback }
+}
+
+fn wish_input_from(pairs: [(str, str)]) -> WishInput {
+    validate_wish(
+        form_get_or(pairs, "wish[name]", ""),
+        form_get_or(pairs, "wish[price]", ""),
+        form_get_or(pairs, "wish[link]", ""),
+        form_get(pairs, "wish[quantity]"),
+    )
+}
+
+fn price_form_value(w: Wish) -> str {
+    match parse_price("${w.price_cents / 100}.${if w.price_cents % 100 < 10 { "0${w.price_cents % 100}" } else { "${w.price_cents % 100}" }}") {
+        _ => "${w.price_cents / 100}.${if w.price_cents % 100 < 10 { "0${w.price_cents % 100}" } else { "${w.price_cents % 100}" }}",
+    }
+}
+
+fn wishes_page(mut ctx: Ctx, user: User, form_name: str, form_price: str, form_quantity: str, form_link: str, errors: Vec<str>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    wishes_page_status(mut ctx, user, form_name, form_price, form_quantity, form_link, errors, 200u16)
+}
+
+fn wishes_page_status(mut ctx: Ctx, user: User, form_name: str, form_price: str, form_quantity: str, form_link: str, errors: Vec<str>, status: u16) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let wishes = user_wishes(mut ctx.db, user.id)
+    let received = received_gifts(mut ctx.db, user.id)
+    let members = space_users(mut ctx.db, user.space_id)
+    let others = Vec.new<User>()
+    for m in members { if m.id != user.id { others.push(m.clone()) } }
+    html_page_status(mut ctx, status, "My list", wishes_index_view(mut ctx.db, ctx.secret, user, ctx.csrf, wishes, received, others, form_name, form_price, form_quantity, form_link, errors))
+}
+
+// ---------- home ----------
+
+fn handle_home(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let others = Vec.new<User>()
+    for m in space_users(mut ctx.db, user.space_id) { if m.id != user.id { others.push(m.clone()) } }
+    let my_wishes: i64 = user_wishes(mut ctx.db, user.id).len().to_i64()
+    html_page(mut ctx, "Everyone", home_view(mut ctx.db, ctx.secret, user, my_wishes, user_purchases(mut ctx.db, user.id).len().to_i64(), others, space_list_counts(mut ctx.db, user.space_id, user)), false)
+}
+
+fn handle_dismiss_getting_started(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    exec_ignore(mut ctx.db, "UPDATE users SET birthday_prompt_dismissed_at = ?1 WHERE id = ?2", [p_int(ctx.now), p_int(user.id)])
+    redirect("/")
+}
+
+// ---------- wishes ----------
+
+fn handle_wishes_index(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    wishes_page(mut ctx, user, "", "", "", "", Vec.new<str>())
+}
+
+fn handle_wish_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let input = wish_input_from(pairs)
+    if !input.errors.is_empty() {
+        return wishes_page_status(mut ctx, user, input.name, form_get_or(pairs, "wish[price]", ""), form_get_or(pairs, "wish[quantity]", ""), form_get_or(pairs, "wish[link]", ""), input.errors, 422u16)
+    }
+    if create_wish(mut ctx.db, user, input, ctx.now) is .Some(id) {
+        flash_notice(mut ctx, "Added ${input.name} to your list.")
+        redirect("/wishes")
+    } else {
+        wishes_page(mut ctx, user, input.name, form_get_or(pairs, "wish[price]", ""), form_get_or(pairs, "wish[quantity]", ""), form_get_or(pairs, "wish[link]", ""), Vec.new<str>())
+    }
+}
+
+fn handle_wish_edit(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let body = "<h1>Change wish</h1><div class=\"form-card\">${wish_form("/wishes/${wish.id}", ctx.csrf, Vec.new<str>(), wish.name, price_form_value(wish), "${wish.quantity}", wish.link ?? "", "Save", .Some("/wishes"), true)}</div>"
+    html_page(mut ctx, "Change wish", body, false)
+}
+
+fn handle_wish_update(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let input = wish_input_from(pairs)
+    if input.errors.is_empty() && update_wish(mut ctx.db, wish, input, ctx.now) {
+        flash_notice(mut ctx, "Saved.")
+        return redirect("/wishes")
+    }
+    let body = "<h1>Change wish</h1><div class=\"form-card\">${wish_form("/wishes/${wish.id}", ctx.csrf, input.errors, input.name, form_get_or(pairs, "wish[price]", ""), form_get_or(pairs, "wish[quantity]", ""), form_get_or(pairs, "wish[link]", ""), "Save", .Some("/wishes"), false)}</div>"
+    html_page_status(mut ctx, 422u16, "Change wish", body)
+}
+
+fn handle_wish_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let name = wish.name.clone()
+    take_off_list(mut ctx.db, wish, ctx.now)
+    flash_notice(mut ctx, "Took ${name} off your list.")
+    redirect("/wishes")
+}
+
+fn handle_wish_reorder(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return http.Response.status(401u16) }
+    let ids = Vec.new<i64>()
+    for (k, v) in pairs { if k == "ids[]" { if parse_i64_safe(v) is .Some(n) { ids.push(n) } } }
+    arrange_wishes(mut ctx.db, user, ids)
+    http.Response.status(204u16)
+}
+
+// ---------- purchases ----------
+
+fn handle_purchase_create(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_listed_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let quantity = form_get_i64(pairs, "quantity") ?? 1
+    let choice = form_get_or(pairs, "buyer", "me")
+    let buyer_user: Option<User> = .None
+    let buyer_name: Option<str> = .None
+    let bad = false
+    if choice == "" || choice == "me" {
+        buyer_user = .Some(user.clone())
+    } else if choice == "name" {
+        let n = squish(form_get_or(pairs, "buyer_name", ""))
+        if n.is_empty() { bad = true } else { buyer_name = .Some(n) }
+    } else {
+        match parse_i64_safe(choice) {
+            .Some(uid) => match find_user(mut ctx.db, uid) {
+                .Some(u) if u.space_id == user.space_id && u.id != wish.user_id => buyer_user = .Some(u),
+                _ => bad = true,
+            },
+            .None => bad = true,
+        }
+    }
+    if bad {
+        flash_alert(mut ctx, "That buyer isn't someone you can pick.")
+        return redirect("/people/${wish.user_id}")
+    }
+    let err = buy_wish(mut ctx.db, user, wish, buyer_user, buyer_name, quantity, ctx.now)
+    match err {
+        .Some(msg) => { flash_alert(mut ctx, msg); redirect("/people/${wish.user_id}") }
+        .None => {
+            let buyer_label = match buyer_user { .Some(u) => u.display_name.clone(), .None => buyer_name ?? "You" }
+            let what = if quantity > 1 { "${quantity} of ${wish.name}" } else { wish.name.clone() }
+            if buyer_user.is_none() {
+                flash_notice(mut ctx, "Nice! You're getting ${what}. ${match find_user(mut ctx.db, wish.user_id) { .Some(o) => o.display_name.clone(), .None => "" }} won't know a thing.")
+            } else {
+                flash_notice(mut ctx, "Got it: ${buyer_label} is getting ${what}. It counts toward ${possessive(buyer_label)} shopping, not yours.")
+            }
+            redirect("/people/${wish.user_id}")
+        }
+    }
+}
+
+fn handle_purchase_update(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let purchase = match find_purchase_by_user(mut ctx.db, id, user.id) { .Some(p) => p, .None => return not_found_page(mut ctx) }
+    let notice = ""
+    if form_get(pairs, "tracking") is .Some(raw) {
+        let trimmed = raw.trim()
+        let tracking: Option<str> = if trimmed.is_empty() { .None } else { .Some(tracking_normalize(trimmed) ?? trimmed) }
+        let progress = if tracking.is_some() && purchase.progress == 0 { 1 } else { purchase.progress }
+        update_purchase_tracking(mut ctx.db, purchase, tracking, progress)
+        notice = if tracking.is_some() { "Tracking saved for ${wish.name}." } else { "Took the tracking off ${wish.name}." }
+    } else if form_get(pairs, "paid") is .Some(raw) {
+        let trimmed = raw.trim()
+        let paid: Option<i64> = if trimmed.is_empty() { .None } else { match parse_price(trimmed) { .Ok { cents: c } => .Some(c), _ => .None } }
+        update_purchase_paid(mut ctx.db, purchase, paid)
+        notice = if paid.is_some() { "Saved what you paid for ${wish.name}. Only you can see it." } else { "${wish.name} is back to its list price in your totals." }
+    } else {
+        match form_get(pairs, "progress") {
+            .Some(name) => {
+                if !purchase_progresses().contains(name) { return not_found_page(mut ctx) }
+                let code = progress_code(name)
+                update_purchase_progress(mut ctx.db, purchase, code)
+                notice = match code { 1 => "Ordered: ${wish.name}. Keep an eye on the doorstep.", 2 => "${wish.name} arrived. Hide it somewhere good.", 3 => "${wish.name} is wrapped and ready.", _ => "${wish.name} is back in your cart." }
+            }
+            .None => return not_found_page(mut ctx),
+        }
+    }
+    flash_notice(mut ctx, notice)
+    redirect("/shopping")
+}
+
+fn handle_purchase_give(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let purchase = match find_purchase_by_user(mut ctx.db, id, user.id) { .Some(p) => p, .None => return not_found_page(mut ctx) }
+    match gift_give(mut ctx.db, purchase.id, civil_from_days(ctx.now / 86400), ctx.now) {
+        .Some(_g) => {
+            flash_notice(mut ctx, "Given! ${wish.name} is in your archive, and ${match find_user(mut ctx.db, wish.user_id) { .Some(o) => o.display_name.clone(), .None => "" }} can see it's from you.")
+            redirect("/shopping")
+        }
+        .None => not_found_page(mut ctx),
+    }
+}
+
+fn handle_purchase_destroy(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    match form_get_i64(pairs, "purchase_id") {
+        .Some(pid) => {
+            let rows = try { query_rows(mut ctx.db, "SELECT id FROM purchases WHERE id = ?1 AND wish_id = ?2 AND recorded_by_id = ?3", [p_int(pid), p_int(id), p_int(user.id)])? } catch { _ => Vec.new<Vec<bsqlite.OwnedVal>>() }
+            if !rows.is_empty() { exec_ignore(mut ctx.db, "DELETE FROM purchases WHERE id = ?1", [p_int(pid)]) }
+        }
+        .None => {
+            if find_purchase_by_user(mut ctx.db, id, user.id) is .Some(p) { exec_ignore(mut ctx.db, "DELETE FROM purchases WHERE id = ?1", [p_int(p.id)]) }
+        }
+    }
+    if !wish_listed(wish) && !wish_purchases_exist(mut ctx.db, id) {
+        exec_ignore(mut ctx.db, "DELETE FROM wishes WHERE id = ?1", [p_int(id)])
+    }
+    flash_notice(mut ctx, "Never mind it is. ${wish.name} is up for grabs again.")
+    redirect("/people/${wish.user_id}")
+}
+
+fn handle_received_create(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let quantity = form_get_i64(pairs, "quantity") ?? 1
+    if quantity < 1 || quantity > wish.quantity {
+        flash_alert(mut ctx, "Pick how many.")
+        return redirect("/wishes")
+    }
+    let choice = form_get_or(pairs, "giver", "")
+    let giver: Option<User> = .None
+    let giver_name: Option<str> = .None
+    if choice == "" {
+        // anonymous
+    } else if choice == "name" {
+        let n = squish(form_get_or(pairs, "giver_name", ""))
+        if n.is_empty() { flash_alert(mut ctx, "Type who gave it to you."); return redirect("/wishes") }
+        giver_name = .Some(n)
+    } else {
+        match parse_i64_safe(choice) {
+            .Some(uid) => match find_user(mut ctx.db, uid) {
+                .Some(u) if u.space_id == user.space_id && u.id != user.id => giver = .Some(u),
+                _ => return not_found_page(mut ctx),
+            },
+            .None => return not_found_page(mut ctx),
+        }
+    }
+    match gift_receive(mut ctx.db, wish, quantity, giver, giver_name, ctx.now) {
+        .Some(_g) => { flash_notice(mut ctx, "Lucky you! ${wish.name} is in your archive."); redirect("/wishes") }
+        .None => { flash_alert(mut ctx, "Pick how many."); redirect("/wishes") }
+    }
+}
+
+fn handle_received_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    match find_gift(mut ctx.db, id) {
+        .Some(g) if g.user_id == user.id && g.received => {
+            if gift_put_back(mut ctx.db, g, ctx.now) {
+                flash_notice(mut ctx, "${g.name} is back on your list.")
+            }
+            redirect("/wishes")
+        }
+        _ => not_found_page(mut ctx),
+    }
+}
+
+// ---------- people / shopping ----------
+
+fn handle_person(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if id == user.id { return redirect("/wishes") }
+    let person = match find_user(mut ctx.db, id) {
+        .Some(p) if p.space_id == user.space_id => p,
+        _ => return not_found_page(mut ctx),
+    }
+    let members = space_users(mut ctx.db, user.space_id)
+    let open = Vec.new<Wish>()
+    let bought = Vec.new<Wish>()
+    for w in user_wishes(mut ctx.db, person.id) {
+        if status_all_bought(wish_status(mut ctx.db, w.clone(), user)) { bought.push(w.clone()) } else { open.push(w.clone()) }
+    }
+    html_page(mut ctx, "${person.display_name}'s list", person_view(mut ctx.db, ctx.secret, user, person, ctx.csrf, open, bought, members), false)
+}
+
+fn handle_shopping(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let members = space_users(mut ctx.db, user.space_id)
+    let others = Vec.new<User>()
+    for m in members { if m.id != user.id { others.push(m.clone()) } }
+    let groups = Vec.new<(User, Vec<Purchase>)>()
+    let total: i64 = 0
+    for person in others {
+        let purchases = Vec.new<Purchase>()
+        for p in user_purchases(mut ctx.db, user.id) {
+            match find_wish(mut ctx.db, p.wish_id) {
+                .Some(w) if w.user_id == person.id => { purchases.push(p.clone()) }
+                _ => (),
+            }
+        }
+        if !purchases.is_empty() {
+            groups.push((person.clone(), purchases))
+        }
+    }
+    for (_person, purchases) in groups {
+        for p in purchases { total += purchase_cost_cents(mut ctx.db, p) }
+    }
+    let given = Vec.new<Gift>()
+    for g in given_bought_gifts(mut ctx.db, user.id) {
+        match find_user(mut ctx.db, g.user_id) {
+            .Some(o) if o.space_id == user.space_id && o.id != user.id => given.push(g.clone()),
+            _ => (),
+        }
+    }
+    html_page(mut ctx, "Your shopping", shopping_view(mut ctx.db, ctx.secret, user, ctx.csrf, groups, total, others, space_list_counts(mut ctx.db, user.space_id, user), given), false)
+}
+
+// ---------- shared list / import / share ----------
+
+fn handle_shared_list(mut ctx: Ctx, token: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let rows = try { query_rows(mut ctx.db, "SELECT ${USER_COLS} FROM users WHERE share_token = ?1", [p_text(token)])? } catch { _ => return not_found_page(mut ctx) }
+    if rows.is_empty() { return not_found_page(mut ctx) }
+    let person = user_from_row(rows[0])
+    html_resp(200u16, layout(mut ctx.db, ctx.secret, .None, ctx.path, ctx.csrf, "${person.display_name}'s wishlist", .None, .None, shared_list_view(person, user_wishes(mut ctx.db, person.id)), false, ""))
+}
+
+fn multipart_parts(body: [u8], ct: str) -> Vec<Part> {
+    let boundary = ""
+    for part in ct.split(";") {
+        let t = part.trim()
+        if t.starts_with("boundary=") { boundary = t["boundary=".len()..t.len()].trim() }
+    }
+    if boundary.is_empty() { return Vec.new<Part>() }
+    parse_multipart(body, boundary)
+}
+
+fn handle_import_new(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let _ = user
+    html_page(mut ctx, "Import wishes", import_view(Vec.new<str>(), ctx.csrf), false)
+}
+
+fn handle_import_create(mut ctx: Ctx, parts: Vec<Part>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    for part in parts {
+        if part.name == "file" && part.filename is .Some(_) {
+            let result = import_csv(mut ctx.db, user, part.data.view_of(), ctx.now)
+            if result.ok {
+                flash_notice(mut ctx, "Added ${pluralize(result.count, "wish", "wishes")} to your list.")
+                return redirect("/wishes")
+            }
+            return html_page_status(mut ctx, 422u16, "Import wishes", import_view(result.errors, ctx.csrf))
+        }
+    }
+    html_page_status(mut ctx, 422u16, "Import wishes", import_view(vec_str(["Choose a CSV file to import."]), ctx.csrf))
+}
+
+fn handle_share_create(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let was = user.share_token.is_some()
+    let raw = random_token(16) ?? "share"
+    exec_ignore(mut ctx.db, "UPDATE users SET share_token = ?1 WHERE id = ?2", [p_text(raw), p_int(user.id)])
+    flash_notice(mut ctx, if was { "Made a new link. The old one doesn't work any more." } else { "Anyone with the link can see your list now." })
+    redirect("/wishes")
+}
+
+fn handle_share_destroy(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    exec_ignore(mut ctx.db, "UPDATE users SET share_token = NULL WHERE id = ?1", [p_int(user.id)])
+    flash_notice(mut ctx, "Your list isn't shared any more. The link doesn't work now.")
+    redirect("/wishes")
+}
+
+// ---------- photos / wreaths ----------
+
+fn handle_photo(mut ctx: Ctx, user_id: i64, version: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let allowed = user.admin || user_id == user.id || match find_user(mut ctx.db, user_id) { .Some(p) => p.space_id == user.space_id, .None => false }
+    if !allowed { return http.Response.status(404u16) }
+    match photo_for_user(mut ctx.db, user_id) {
+        .Some(p) if p.version == version => http.Response.bytes(200u16, p.data).with_added_header("Content-Type", p.content_type).with_added_header("Cache-Control", "private, max-age=31536000, immutable"),
+        _ => http.Response.status(404u16),
+    }
+}
+
+fn handle_wreath(mut ctx: Ctx, version: i64, id_raw: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let _ = user
+    let id = parse_i64_safe(id_raw) ?? return http.Response.status(404u16)
+    if version != 1 { return http.Response.status(404u16) }
+    http.Response.text(200u16, wreath_svg(id)).with_added_header("Content-Type", "image/svg+xml").with_added_header("Cache-Control", "private, max-age=31536000, immutable")
+}
+
+// ---------- space invitations ----------
+
+fn handle_space_invitation_new(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    let pending = Vec.new<Invitation>()
+    for inv in space_invitations(mut ctx.db, user.space_id) { if invitation_pending(inv, ctx.now) { pending.push(inv.clone()) } }
+    html_page(mut ctx, "Invite someone", space_invitation_new_view(mut ctx.db, ctx.secret, user, ctx.csrf, pending, Vec.new<str>()), false)
+}
+
+fn handle_space_invitation_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    if !rate_ok(mut ctx.db, "space-invite:${user.id}", "space-invitation", 20, 3600, ctx.now) {
+        flash_alert(mut ctx, "That's a lot of invitations at once. Wait a while and try again.")
+        return redirect("/space/invitations/new")
+    }
+    let email_raw = squish(form_get_or(pairs, "invitation[email]", ""))
+    let email: Option<str> = if email_raw.is_empty() { .None } else { .Some(to_lower_ascii(email_raw)) }
+    if email is .Some(e) {
+        if !valid_email(e) {
+            let pending = Vec.new<Invitation>()
+            for inv in space_invitations(mut ctx.db, user.space_id) { if invitation_pending(inv, ctx.now) { pending.push(inv.clone()) } }
+            return html_page_status(mut ctx, 422u16, "Invite someone", space_invitation_new_view(mut ctx.db, ctx.secret, user, ctx.csrf, pending, vec_str(["Email doesn't look right."])))
+        }
+        if find_user_by_email(mut ctx.db, e).is_some() {
+            let pending = Vec.new<Invitation>()
+            for inv in space_invitations(mut ctx.db, user.space_id) { if invitation_pending(inv, ctx.now) { pending.push(inv.clone()) } }
+            return html_page_status(mut ctx, 422u16, "Invite someone", space_invitation_new_view(mut ctx.db, ctx.secret, user, ctx.csrf, pending, vec_str(["That email already has an account here."])))
+        }
+    }
+    let note_raw = squish(form_get_or(pairs, "invitation[note]", ""))
+    let organizer = form_get(pairs, "invitation[organizer]") is .Some("1")
+    match create_invitation(mut ctx.db, user.space_id, .Some(user.id), email, if note_raw.is_empty() { .None } else { .Some(note_raw) }, organizer, ctx.now) {
+        .Some((inv, raw)) => {
+            if email is .Some(e) {
+                mail_invitation(mut ctx.db, ctx.secret, find_space(mut ctx.db, user.space_id) ?? Space { id: user.space_id, name: "", created_at: 0, updated_at: 0, members_count: 0 }, user.display_name.clone(), email, raw)
+            }
+            session_set(mut ctx.db, ctx.token, "invite_link_${inv.id}", .Some("${app_base_url(mut ctx.db, ctx.secret)}/invitations/${raw}"), ctx.now)
+            redirect("/space/invitations/${inv.id}")
+        }
+        .None => { flash_alert(mut ctx, "Couldn't make that invitation. Try again."); redirect("/space/invitations/new") }
+    }
+}
+
+fn handle_space_invitation_show(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) if inv.space_id == user.space_id => {
+            let url = session_get(mut ctx.db, ctx.token, "invite_link_${id}") ?? ""
+            html_page(mut ctx, "Invitation", invitation_link_view(inv, url, ctx.csrf), false)
+        }
+        _ => not_found_page(mut ctx),
+    }
+}
+
+fn handle_space_invitation_resend(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) if inv.space_id == user.space_id && invitation_pending(inv, ctx.now) => {
+            match rotate_invitation_token(mut ctx.db, inv, ctx.now) {
+                .Some(raw) => {
+                    session_set(mut ctx.db, ctx.token, "invite_link_${id}", .Some("${app_base_url(mut ctx.db, ctx.secret)}/invitations/${raw}"), ctx.now)
+                    redirect("/space/invitations/${id}")
+                }
+                .None => redirect("/space/invitations/new"),
+            }
+        }
+        _ => { flash_alert(mut ctx, "That invitation can no longer be used."); redirect("/space/invitations/new") }
+    }
+}
+
+fn handle_space_invitation_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) if inv.space_id == user.space_id => {
+            delete_invitation(mut ctx.db, id)
+            flash_notice(mut ctx, "Invitation cancelled. That link won't work now.")
+            redirect("/space/invitations/new")
+        }
+        _ => not_found_page(mut ctx),
+    }
+}

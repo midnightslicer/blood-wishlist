@@ -1,0 +1,576 @@
+namespace blood_wishlist
+
+// Auth, setup, invitation, account and admin views.
+
+pub fn sign_in_options_view(email_enabled: bool, csrf: str) -> str {
+    let email_link = if email_enabled {
+        "<a class=\"btn btn-block\" href=\"/users/email_sign_in/new\">${icon_labeled("mail", "Email me a sign-in link")}</a>"
+    } else { "" }
+    "<h1>Sign in</h1>
+<div class=\"form-card sign-in-options\" data-controller=\"passkey-login\" data-passkey-login-options-url-value=\"/users/passkey/options\" data-passkey-login-create-url-value=\"/users/passkey\">
+  <button type=\"button\" class=\"btn btn-primary btn-block\" data-passkey-login-target=\"button\" data-action=\"passkey-login#signIn\" hidden>${icon_labeled("key", "Sign in with a passkey")}</button>
+  <p class=\"flash-alert\" data-passkey-login-target=\"error\" role=\"alert\" hidden></p>
+  ${email_link}
+  <a class=\"btn btn-block\" href=\"/users/sign_in/password\">${icon_labeled("lock", "Sign in with a password")}</a>
+  <p class=\"devise-links\"><small>New here? Accounts are by invitation; ask your family's organizer for a link.</small></p>
+</div>"
+}
+
+pub fn password_sign_in_view(email: str, errors: Vec<str>, csrf: str) -> str {
+    "<h1 id=\"sign-in-heading\">Sign in with your password</h1>
+<div class=\"form-card\" data-controller=\"passkey-login\" data-passkey-login-autofill-value=\"true\" data-passkey-login-options-url-value=\"/users/passkey/options\" data-passkey-login-create-url-value=\"/users/passkey\">
+  <p class=\"flash-alert\" data-passkey-login-target=\"error\" role=\"alert\" hidden></p>
+  ${form_errors(errors)}
+  ${form_open("/users/sign_in", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"user_email\">Email</label>
+      <input type=\"email\" name=\"user[email]\" id=\"user_email\" autofocus autocomplete=\"username webauthn\" spellcheck=\"false\" required aria-describedby=\"sign-in-heading\" value=\"${esc(email)}\">
+    </div>
+    <div class=\"form-field\">
+      <label for=\"user_password\">Password</label>
+      <input type=\"password\" name=\"user[password]\" id=\"user_password\" autocomplete=\"current-password\" required>
+    </div>
+    <div class=\"form-field\">
+      <input type=\"checkbox\" name=\"user[remember_me]\" id=\"user_remember_me\" value=\"1\" checked>
+      <label for=\"user_remember_me\">Keep me signed in on this device</label>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("log_in", "Sign in")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/password/new\">Forgot your password?</a></p>
+</div>"
+}
+
+pub fn password_new_view(email_enabled: bool, csrf: str) -> str {
+    let intro = if email_enabled {
+        "<p class=\"page-intro\">We'll email you a link to set a new one.</p>"
+    } else {
+        "<p class=\"page-intro\">Email isn't set up here yet, so ask your admin for a password reset link (Admin, People).</p>"
+    }
+    "<h1>Forgot your password?</h1>
+${intro}
+<div class=\"form-card\">
+  ${form_open("/users/password", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"user_email\">Email</label>
+      <input type=\"email\" name=\"user[email]\" id=\"user_email\" autofocus autocomplete=\"email\" spellcheck=\"false\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("send", "Send reset instructions")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/sign_in/password\">Back to sign in</a></p>
+</div>"
+}
+
+pub fn password_edit_view(csrf: str) -> str {
+    "<h1>Choose a new password</h1>
+<div class=\"form-card\">
+  ${form_open("/users/password", "put", csrf)}
+    <div class=\"form-field\">
+      <label for=\"user_password\">New password</label>
+      <input type=\"password\" name=\"user[password]\" id=\"user_password\" autofocus autocomplete=\"new-password\" required minlength=\"8\" maxlength=\"128\">
+    </div>
+    <div class=\"form-field\">
+      <label for=\"user_password_confirmation\">Confirm new password</label>
+      <input type=\"password\" name=\"user[password_confirmation]\" id=\"user_password_confirmation\" autocomplete=\"new-password\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Set new password")}</button>
+    </div>
+  </form>
+</div>"
+}
+
+pub fn two_factor_view(email: str, csrf: str) -> str {
+    "<h1>Two-step verification</h1>
+<div class=\"form-card\">
+  ${form_open("/users/two_factor", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"code\">Code from your authenticator app</label>
+      <input type=\"text\" name=\"code\" id=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" required autofocus placeholder=\"123456\">
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Verify")}</button>
+    </div>
+  </form>
+</div>"
+}
+
+pub fn email_sign_in_new_view(csrf: str) -> str {
+    "<h1>Sign in with email</h1>
+<p class=\"page-intro\">Enter your email and we'll send you a link that signs you in. No password needed.</p>
+<div class=\"form-card\">
+  ${form_open("/users/email_sign_in", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"email\">Email</label>
+      <input type=\"email\" name=\"email\" id=\"email\" autofocus autocomplete=\"email\" spellcheck=\"false\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("send", "Email me a sign-in link")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/sign_in\">Other ways to sign in</a></p>
+</div>"
+}
+
+pub fn email_sign_in_show_view(email: str, csrf: str) -> str {
+    "<h1>Check your email</h1>
+<div class=\"form-card\">
+  <p>If <strong>${esc(email)}</strong> has an account here, we've just emailed it a sign-in link. Open the email and tap the <strong>Sign in</strong> button.</p>
+  <p>Reading your email on a different phone or computer? Type the 6-digit code from the email here instead.</p>
+  ${form_open("/users/email_sign_in/code", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"code\">Code from the email</label>
+      <input type=\"text\" name=\"code\" id=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" required autofocus placeholder=\"123456\">
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("log_in", "Sign in")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/email_sign_in/new\">Send another email</a></p>
+</div>"
+}
+
+pub fn sign_in_link_view(email: str, csrf: str) -> str {
+    "<h1>Sign in</h1>
+<div class=\"form-card\">
+  <p>You're signing in as <strong>${esc(email)}</strong>.</p>
+  ${form_open("/users/sign_in_link", "post", csrf)}
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("log_in", "Sign in")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><small>Not you? Close this page; nothing happens unless you tap Sign in.</small></p>
+</div>"
+}
+
+pub fn setup_unlock_view(csrf: str, errors: Vec<str>) -> str {
+    "<h1>Set up</h1>
+<p class=\"page-intro\">To prove this is your server, enter the setup code it printed when it started.</p>
+<div class=\"form-card\">
+  ${form_errors(errors)}
+  ${form_open("/setup/unlock", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"setup_code\">Setup code</label>
+      <input type=\"text\" name=\"setup_code\" id=\"setup_code\" autofocus autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" placeholder=\"xxxx-xxxx-xxxx-xxxx\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Continue")}</button>
+    </div>
+  </form>
+</div>"
+}
+
+pub fn signup_form_view(mut db: bsqlite.Database, secret: str, action: str, csrf: str, errors: Vec<str>, space_name: str, space_id: i64, email_fixed: Option<str>, inviter: str, heading: str, intro: str, submit_label: str, passkey_label: str, options_url: str, note: str, suggested: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let email_enabled = email_enabled(mut db, secret)
+    let email_field = match email_fixed {
+        .Some(e) => "<div class=\"form-field\"><label for=\"user_email\">Email</label><input type=\"email\" name=\"user[email]\" id=\"user_email\" value=\"${esc(e)}\" readonly autocomplete=\"email\"><small>The address your invitation went to. Rather use another? You can change it on your account page once you're in.</small></div>",
+        .None => "<div class=\"form-field\"><label for=\"user_email\">Your email</label><input type=\"email\" name=\"user[email]\" id=\"user_email\" autofocus autocomplete=\"email\" spellcheck=\"false\" required><small>For signing in and password resets. You can change it later on your account page.</small></div>",
+    }
+    let group_field = if space_id != 0 {
+        "<input type=\"hidden\" name=\"space_id\" value=\"${space_id}\">"
+    } else {
+        "<div class=\"form-field\"><label for=\"space_name\">Space name</label><input type=\"text\" name=\"space_name\" id=\"space_name\" required placeholder=\"e.g. The Smiths\"></div>"
+    }
+    let email_choice = if email_enabled {
+        "<label><input type=\"radio\" name=\"sign_in_with\" value=\"email\" data-action=\"passkey-signup#choose\"><span>A link we email you<small>Nothing to remember: check your email each time</small></span></label>"
+    } else { "" }
+    let email_section = if email_enabled {
+        "<div class=\"passkey-choice\" data-passkey-signup-target=\"emailSection\" hidden><p class=\"passkey-hint\">To sign in, choose “Email me a sign-in link” and tap the link we send to this address. You can add a passkey or a password later on your account page.</p></div>"
+    } else { "" }
+    let swatches = ""
+    for c in user_palette() {
+        swatches.push("<label class=\"swatch\" style=\"background: ${c}\" title=\"${c}\"><input type=\"radio\" name=\"user[color]\" value=\"${c}\" aria-label=\"${c}\" data-color-picker-target=\"swatch\" data-action=\"color-picker#pick\" ${if c == suggested { "checked" } else { "" }}></label>")
+    }
+    let in_palette = user_palette().contains(suggested.clone())
+    let color_picker = "<fieldset class=\"form-field\"><legend>Your color</legend><div class=\"color-picker\" data-controller=\"color-picker\"><div class=\"palette\" role=\"radiogroup\" aria-label=\"Color\">${swatches}</div><details class=\"custom-color\" ${if !in_palette { "open" } else { "" }}><summary>Custom color</summary><label for=\"user_custom_color\">Hex value</label><input type=\"text\" name=\"user[custom_color]\" id=\"user_custom_color\" value=\"${if in_palette { "" } else { esc(suggested.clone()) }}\" placeholder=\"#6366f1\" pattern=\"#?[0-9a-fA-F]{6}\" autocomplete=\"off\" spellcheck=\"false\" data-color-picker-target=\"custom\" data-action=\"input->color-picker#type\"></details></div></fieldset>"
+    "<h1>${esc(heading)}</h1>
+<p class=\"page-intro\">${intro}</p>
+${note}
+<div class=\"form-card\">
+  ${form_errors(errors)}
+  <form method=\"post\" action=\"${esc(action)}\" data-controller=\"passkey-signup\" data-passkey-signup-options-url-value=\"${esc(options_url)}\">
+    <input type=\"hidden\" name=\"authenticity_token\" value=\"${esc(csrf)}\">
+    ${group_field}
+    <div class=\"form-field\">
+      <label for=\"user_display_name\">Your name</label>
+      <input type=\"text\" name=\"user[display_name]\" id=\"user_display_name\" required maxlength=\"60\" autocomplete=\"name\" placeholder=\"e.g. Sam\">
+    </div>
+    ${email_field}
+    <fieldset class=\"sign-in-choice\" data-passkey-signup-target=\"choice\" data-chosen=\"false\">
+      <legend>How you'll sign in</legend>
+      <label data-passkey-signup-target=\"passkeyOption\" hidden><input type=\"radio\" name=\"sign_in_with\" value=\"passkey\" data-action=\"passkey-signup#choose\"><span>A passkey<small class=\"passkey-device-hint\" data-controller=\"passkey-hint\" data-passkey-hint-texts-value='{\"apple_mobile\":\"Use Face ID or Touch ID\",\"mac\":\"Use Touch ID or your Mac\'s password\",\"android\":\"Use your fingerprint, face or screen lock\",\"windows\":\"Use Windows Hello\",\"phone\":\"Use the passkey on your phone or in your password manager\",\"other\":\"Use your fingerprint, face or device PIN\"}'>Use your fingerprint, face or device PIN</small></span></label>
+      ${email_choice}
+      <label><input type=\"radio\" name=\"sign_in_with\" value=\"password\" checked data-action=\"passkey-signup#choose\"><span>A password<small>Type it in each time</small></span></label>
+    </fieldset>
+    <div data-passkey-signup-target=\"passwordSection\">
+      <div class=\"form-field\">
+        <label for=\"user_password\">Password</label>
+        <input type=\"password\" name=\"user[password]\" id=\"user_password\" autocomplete=\"new-password\" minlength=\"8\" maxlength=\"128\" data-passkey-signup-target=\"password\" required>
+        <small>8 characters or more.</small>
+      </div>
+    </div>
+    <div class=\"passkey-choice\" data-passkey-signup-target=\"passkeySection\" hidden>
+      <p class=\"passkey-hint\"><strong>Sign in with a passkey.</strong> No password to remember: your phone or computer unlocks it with Face ID, a fingerprint or your device PIN.</p>
+      <p class=\"passkey-error flash-alert\" data-passkey-signup-target=\"error\" role=\"alert\" hidden></p>
+    </div>
+    ${email_section}
+    <input type=\"hidden\" name=\"passkey_credential\" data-passkey-signup-target=\"credential\">
+    ${color_picker}
+    <div class=\"form-actions\">
+      <input type=\"submit\" class=\"btn btn-primary\" value=\"${esc(submit_label)}\" data-passkey-signup-target=\"submit\" data-passkey-label=\"${esc(passkey_label)}\" data-password-label=\"${esc(submit_label)}\">
+    </div>
+  </form>
+  <p class=\"devise-links\"><small>${esc(inviter)}</small></p>
+</div>"
+}
+
+pub fn invitation_join_view(mut db: bsqlite.Database, secret: str, inv: Invitation, csrf: str, errors: Vec<str>, token: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let space_name = match find_space(mut db, inv.space_id) { .Some(s) => s.name.clone(), .None => "" }
+    let inviter = match inv.invited_by_id {
+        .Some(id) => match find_user(mut db, id) { .Some(u) => u.display_name.clone(), .None => "Someone" },
+        .None => "Someone",
+    }
+    let intro = "${esc(inviter)} invited you to Wishlists, where everyone's wishlists live in one place (no more hunting for links). Make your account below; it takes a few seconds. Then add your wishes."
+    let note = match inv.note { .Some(n) => "<blockquote>${esc(n)}</blockquote>", .None => "" }
+    signup_form_view(mut db, secret, "/invitations/${esc(token)}/join", csrf, errors, space_name, inv.space_id, inv.email, "Already have an account? Sign in and open this link again.", "Join ${space_name}", intro, "Join", "Join with a passkey", "/invitations/${esc(token)}/passkey_options", note, suggested_color(mut db, .Some(inv.space_id)))
+}
+
+pub fn invitation_invalid_view(message: str) -> str {
+    "<h1>Invitation</h1>
+<div class=\"form-card\"><p>${esc(message)}</p><p class=\"devise-links\"><a href=\"/users/sign_in\">Sign in</a></p></div>"
+}
+
+pub fn invitation_link_view(inv: Invitation, join_url: str, csrf: str) -> str {
+    "<div class=\"form-card\">
+  <p>Invite link:</p>
+  <div class=\"copy-field\" data-controller=\"clipboard\">
+    <input type=\"text\" value=\"${esc(join_url)}\" readonly aria-label=\"Invitation link\" data-clipboard-target=\"source\">
+    <button type=\"button\" class=\"btn\" data-clipboard-target=\"button\" data-action=\"clipboard#copy\">Copy</button>
+  </div>
+  <p><small>Works once, expires ${fmt_date(civil_from_days(inv.expires_at / 86400))}.</small></p>
+</div>"
+}
+
+pub fn space_invitation_new_view(mut db: bsqlite.Database, secret: str, user: User, csrf: str, pending: Vec<Invitation>, errors: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let space_name = match find_space(mut db, user.space_id) { .Some(s) => s.name.clone(), .None => "" }
+    let rows = ""
+    for inv in pending {
+        let who = match inv.email { .Some(e) => e, .None => "Anyone with the link" }
+        let org = if inv.organizer { "<br><small>as an organizer</small>" } else { "" }
+        let by = match inv.invited_by_id { .Some(id) => match find_user(mut db, id) { .Some(u) => u.display_name.clone(), .None => "Someone" }, .None => "Someone" }
+        rows.push("<tr><td>${esc(who)}${org}</td><td>${esc(by)}</td><td>${fmt_date(civil_from_days(inv.expires_at / 86400))}</td><td class=\"table-actions\">${form_open("/space/invitations/${inv.id}/resend", "post", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">New link</button></form>${form_open("/space/invitations/${inv.id}", "delete", csrf)}<button type=\"submit\" class=\"btn btn-danger btn-small\">Never mind</button></form></td></tr>")
+    }
+    let pending_html = if !rows.is_empty() {
+        "<section class=\"account-section\">
+    <h2 class=\"section-title\">${icon("mail")}Waiting to join</h2>
+    <div class=\"table-wrap\">
+      <table>
+        <thead><tr><th>Who</th><th>Invited by</th><th>Link expires</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </section>"
+    } else { "" }
+    "<div class=\"page-header\">
+  <div>
+    <h1>Invite someone to ${esc(space_name)}</h1>
+    <p>They'll make an account and start their own list. Invitations work once and last a week.</p>
+  </div>
+</div>
+<div class=\"form-card\">
+  ${form_errors(errors)}
+  ${form_open("/space/invitations", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"invitation_email\">Their email (optional)</label>
+      <input type=\"email\" name=\"invitation[email]\" id=\"invitation_email\" autocomplete=\"off\" placeholder=\"sam@example.com\" autofocus>
+      <small>${if smtp_configured(mut db, secret) { "We'll email them the link. Leave it blank to just get a link to send yourself." } else { "Email isn't set up, so you'll get a link to send them yourself (text, chat…). Leave this blank and they choose their own email when they join." }}</small>
+    </div>
+    <div class=\"form-field\">
+      <label for=\"invitation_note\">A note (optional)</label>
+      <textarea name=\"invitation[note]\" id=\"invitation_note\" rows=\"2\" maxlength=\"500\" placeholder=\"e.g. Christmas lists go here this year!\"></textarea>
+    </div>
+    <div class=\"form-field\">
+      <label><input type=\"checkbox\" name=\"invitation[organizer]\" id=\"invitation_organizer\" value=\"1\"> They can invite people too (organizer)</label>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("send", "Make the invitation")}</button>
+      <a href=\"/\" class=\"btn btn-quiet\">Never mind</a>
+    </div>
+  </form>
+</div>
+${pending_html}"
+}
+
+pub fn account_view(mut db: bsqlite.Database, secret: str, user: User, csrf: str, errors: Vec<str>, passkeys: Vec<Passkey>, qr_svg: str, pending_otp: Option<str>, recovery_shown: Vec<str>, host: str, now: i64) -> str needs { std.sys.Fs, std.sys.Env } {
+    let space_name = match find_space(mut db, user.space_id) { .Some(s) => s.name.clone(), .None => "" }
+    let palette = user_palette()
+    let in_palette = false
+    for c in palette { if c == user.color { in_palette = true } }
+    let swatches = ""
+    for c in palette {
+        swatches.push("<label class=\"swatch\" style=\"background: ${c}\" title=\"${c}\"><input type=\"radio\" name=\"user[color]\" value=\"${c}\" aria-label=\"${c}\" ${if c == user.color { "checked" } else { "" }}></label>")
+    }
+    let custom_html = "<details class=\"custom-color\" ${if !in_palette { "open" } else { "" }}><summary>Custom color</summary><div class=\"form-field\"><label for=\"user_custom_color\">Hex value</label><input type=\"text\" name=\"user[custom_color]\" id=\"user_custom_color\" value=\"${if in_palette { "" } else { esc(user.color) }}\" placeholder=\"#6366f1\" pattern=\"#?[0-9a-fA-F]{6}\" autocomplete=\"off\" spellcheck=\"false\"></div></details>"
+    let photo_version = photo_version_for(mut db, user.id)
+    let photo_html = match photo_version {
+        .Some(v) => "<img class=\"person-photo\" src=\"/photos/${user.id}/${esc(v)}\" alt=\"\" loading=\"lazy\" decoding=\"async\">",
+        .None => initials(user.display_name.clone()),
+    }
+    let photo_picker = "<div class=\"form-field\" data-controller=\"photo-upload\" data-photo-upload-shape-value=\"round\" data-photo-upload-size-value=\"256\" data-photo-upload-autosave-value=\"true\">
+      <label for=\"user_avatar\">Photo</label>
+      <div class=\"avatar-picker\">
+        <span class=\"person-avatar avatar-preview\" aria-hidden=\"true\" data-photo-upload-target=\"preview\" style=\"--user-color: ${esc(user.color)}; --user-fg: ${contrast_color(user.color.clone())}\">${photo_html}</span>
+        <div class=\"avatar-controls\">
+          <input type=\"file\" name=\"user[avatar]\" id=\"user_avatar\" accept=\"image/jpeg,image/png,image/webp\" data-photo-upload-target=\"input\" data-action=\"change->photo-upload#open\">
+          <button type=\"button\" class=\"btn btn-small\" hidden data-photo-upload-target=\"choose\" data-action=\"photo-upload#choose\">${icon_labeled("camera", if photo_version.is_some() { "Change photo" } else { "Choose a photo" })}</button>
+          ${if photo_version.is_some() { "<label class=\"inline-check\"><input type=\"checkbox\" name=\"user[remove_avatar]\" value=\"1\" data-photo-upload-target=\"remove\"> Remove photo</label>" } else { "" }}
+          <small>You can crop it before it saves. It's shrunk on your device first, so big photos are fine. Without one, your initials show.</small>
+          <p class=\"flash-alert\" data-photo-upload-target=\"error\" role=\"alert\" hidden></p>
+        </div>
+      </div>
+    </div>"
+    let birthday_value = match user.birthday { .Some(d) => fmt_date(d), .None => "" }
+    let has_password = user_password_set(user)
+    let two_factor = if user_two_factor_enabled(user) {
+        "<section class=\"account-section\"><h2>Two-step verification</h2>
+        <p>Two-step verification is on.</p>
+        <div class=\"form-actions\">
+          ${form_open("/account/recovery_codes", "post", csrf)}<button type=\"submit\" class=\"btn btn-quiet\">New recovery codes</button></form>
+          ${form_open("/account/two_factor", "delete", csrf)}<button type=\"submit\" class=\"btn btn-quiet\">Turn it off</button></form>
+        </div>
+        ${if !recovery_shown.is_empty() { recovery_codes_html(recovery_shown) } else { "" }}
+      </section>"
+    } else if pending_otp is .Some(secret_text) {
+        let spaced = ""
+        let idx: u64 = 0
+        for ch in secret_text.chars() {
+            if idx > 0 && idx % 4 == 0 { spaced.push(" ") }
+            spaced.push_char(ch)
+            idx += 1
+        }
+        let uri = "otpauth://totp/${url_encode(app_name(mut db, secret))}:${url_encode(user.email)}?secret=${secret_text}&issuer=${url_encode(app_name(mut db, secret))}&algorithm=SHA1&digits=6&period=30"
+        "<section class=\"account-section\"><h2>Turn on two-step verification</h2>
+        <div class=\"form-card two-factor-setup\">
+          <ol class=\"setup-steps\">
+            <li>
+              <strong>Scan this with your authenticator app</strong>
+              <small>1Password, Google Authenticator, Microsoft Authenticator, Aegis, or the Passwords app on iPhone and Mac.</small>
+              ${if !qr_svg.is_empty() { "<div class=\"qr-frame\">${qr_svg}</div>" } else { "" }}
+              <details class=\"help-details\">
+                <summary>Can't scan it?</summary>
+                <p>On this phone? <a href=\"${uri}\">Open in your authenticator app</a>. Or type this key in (time-based, 6 digits):</p>
+                <p><code class=\"secret-key\">${spaced}</code></p>
+              </details>
+            </li>
+            <li>
+              <strong>Enter the 6-digit code it shows</strong>
+              ${form_open("/account/two_factor", "post", csrf)}
+                <div class=\"form-field\"><label for=\"code\">Code from the app</label><input type=\"text\" name=\"code\" id=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" required maxlength=\"7\" class=\"code-input\" placeholder=\"123456\" autofocus></div>
+                <div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\">Turn on</button> <a class=\"btn btn-quiet\" href=\"/account\">Cancel</a></div>
+              </form>
+            </li>
+          </ol>
+        </div>
+      </section>"
+    } else {
+        "<section class=\"account-section\"><h2>Two-step verification</h2>
+        <p>Two-step verification is off.</p>
+        <div class=\"form-actions\">${form_open("/account/two_factor/new", "get", csrf)}<button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("key", "Set it up")}</button></form></div>
+      </section>"
+    }
+    let rp_id = host.split(":")[0].clone()
+    let pk_rows = ""
+    for pk in passkeys {
+        let last_used = match pk.last_used_at { .Some(t) => "last used ${ago_text(t, now)}", .None => "not used yet" }
+        pk_rows.push("<li>${form_open("/account/passkeys/${pk.id}", "patch", csrf)}<label class=\"visually-hidden\" for=\"passkey_name_${pk.id}\">Passkey name</label><input type=\"text\" name=\"passkey[name]\" id=\"passkey_name_${pk.id}\" maxlength=\"60\" value=\"${esc(pk.name)}\" class=\"inline-form\"><button type=\"submit\" class=\"btn btn-quiet btn-small\">Rename</button></form><p class=\"passkey-meta\">Added ${fmt_date_long(civil_from_days(pk.created_at / 86400))} · ${last_used}</p>${form_open("/account/passkeys/${pk.id}", "delete", csrf)}<button type=\"submit\" class=\"btn btn-danger btn-small\">Remove</button></form></li>")
+    }
+    let cred_ids = ""
+    for pk in passkeys {
+        if !cred_ids.is_empty() { cred_ids.push(",") }
+        cred_ids.push("\"${json_escape(pk.external_id)}\"")
+    }
+    let pk_signal = match user.webauthn_id {
+        .Some(h) => "data-passkey-register-rp-id-value=\"${esc(rp_id)}\" data-passkey-register-user-id-value=\"${esc(h)}\" data-passkey-register-credential-ids-value='[${cred_ids}]' data-passkey-register-user-name-value=\"${esc(user.email)}\" data-passkey-register-display-name-value=\"${esc(user.display_name)}\"",
+        .None => "",
+    }
+    let passkey_list = if pk_rows.is_empty() { "" } else { "<div class=\"form-card\"><ul class=\"passkey-list\">${pk_rows}</ul>" }
+    let hint_texts = "{\"apple_mobile\":\"Use Face ID or Touch ID\",\"mac\":\"Use Touch ID or your Mac password\",\"android\":\"Use your fingerprint, face or screen lock\",\"windows\":\"Use Windows Hello\",\"phone\":\"Use the passkey on your phone or in your password manager\",\"other\":\"Use your fingerprint, face or device PIN\"}"
+    let passkey_add = "${passkey_list}<div class=\"passkey-add\" data-controller=\"passkey-register\" data-passkey-register-options-url-value=\"/account/passkeys/options\" data-passkey-register-create-url-value=\"/account/passkeys\" ${pk_signal}><button type=\"button\" class=\"btn btn-primary\" data-passkey-register-target=\"button\" data-action=\"passkey-register#add\" hidden>${if passkeys.is_empty() { "Add a passkey" } else { "Add another passkey" }}</button><p class=\"account-note passkey-device-hint\" data-controller=\"passkey-hint\" data-passkey-hint-texts-value='${hint_texts}'>Use your fingerprint, face or device PIN</p><p class=\"account-note\" data-passkey-register-target=\"unsupported\">This browser or connection can\'t create passkeys. They need a current browser and a secure (https) address.</p><p class=\"flash-alert\" data-passkey-register-target=\"error\" role=\"alert\" hidden></p></div></div>"
+    "<div class=\"page-header\">
+  <h1>Your account</h1>
+  <a class=\"btn\" href=\"/wishes\">${icon_labeled("gift", "My list")}</a>
+</div>
+<div class=\"account-page\">
+<section class=\"account-section\">
+  <h2>Profile</h2>
+  ${form_errors(errors)}
+  ${form_open_enctype("/account/profile", csrf)}
+    <input type=\"hidden\" name=\"_method\" value=\"patch\">
+    ${photo_picker}
+    <div class=\"form-field\">
+      <label for=\"user_display_name\">Your name</label>
+      <input type=\"text\" name=\"user[display_name]\" id=\"user_display_name\" required maxlength=\"60\" value=\"${esc(user.display_name)}\">
+    </div>
+    <div class=\"form-field\" id=\"user_birthday\">
+      <label for=\"birthday\">Birthday</label>
+      <input type=\"date\" name=\"user[birthday]\" id=\"birthday\" value=\"${esc(birthday_value)}\">
+    </div>
+    <div class=\"form-field\">
+      <span>Your colour</span>
+      <div class=\"color-picker\" data-controller=\"color-picker\"><div class=\"palette\" role=\"radiogroup\" aria-label=\"Color\">${swatches}</div>${custom_html}</div>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("save", "Save")}</button>
+    </div>
+  </form>
+  <p><small>Space: ${esc(space_name)}</small></p>
+</section>
+<section class=\"account-section\">
+  <h2>Email</h2>
+  <p>You sign in as <strong>${esc(user.email)}</strong>. Sign-in links and password resets go there.</p>
+  ${form_open("/account/email", "patch", csrf)}
+    <div class=\"form-field\">
+      <label for=\"email\">New email</label>
+      <input type=\"email\" name=\"email\" id=\"email\" required autocomplete=\"email\">
+    </div>
+    ${if has_password { "<div class=\"form-field\"><label for=\"current_password\">Current password</label><input type=\"password\" name=\"current_password\" id=\"current_password\" autocomplete=\"current-password\" required></div>" } else { "" }}
+    <p class=\"buy-popover-hint\">We'll email a link to the new address. Your email changes when you open it.</p>
+    <div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Change email")}</button></div>
+  </form>
+</section>
+<section class=\"account-section\">
+  <h2>Password</h2>
+  ${if has_password { "" } else { "<p>No password set yet. Set one below.</p>" }}
+  ${form_open("/account/password", "patch", csrf)}
+    ${if has_password { "<div class=\"form-field\"><label for=\"current_password\">Current password</label><input type=\"password\" name=\"current_password\" id=\"current_password\" autocomplete=\"current-password\" required></div>" } else { "" }}
+    <div class=\"form-field\">
+      <label for=\"password\">New password</label>
+      <input type=\"password\" name=\"password\" id=\"password\" autocomplete=\"new-password\" required minlength=\"8\" maxlength=\"128\">
+    </div>
+    <div class=\"form-field\">
+      <label for=\"password_confirmation\">Confirm new password</label>
+      <input type=\"password\" name=\"password_confirmation\" id=\"password_confirmation\" autocomplete=\"new-password\" required>
+    </div>
+    <div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Save password")}</button></div>
+  </form>
+</section>
+${two_factor}
+<section class=\"account-section\" id=\"passkeys\">
+  <h2>Passkeys</h2>
+  <p class=\"page-intro\">Sign in with Face ID, a fingerprint or your device PIN instead of a password. Passkeys sync through iCloud Keychain, Google Password Manager or your password manager, and can't be phished.</p>
+  ${passkey_add}
+</section>
+<p class=\"app-version\"><button type=\"button\" class=\"btn btn-quiet btn-small\" data-changelog-open aria-haspopup=\"dialog\">${icon_labeled("sparkles", "Version 1.0")}</button></p>
+</div>"
+}
+
+fn recovery_codes_html(codes: Vec<str>) -> str {
+    let items = ""
+    for c in codes { items.push("<li><code>${esc(c)}</code></li>") }
+    "<div class=\"recovery-codes\"><p>Save these recovery codes somewhere safe. Each works once.</p><ul>${items}</ul></div>"
+}
+
+pub fn admin_tabs(active: str) -> str {
+    let tabs = [("spaces", "Spaces", "/admin/spaces"), ("invitations", "Invitations", "/admin/invitations"), ("users", "People", "/admin/users"), ("settings", "Settings", "/admin/settings"), ("backup", "Backup", "/admin/backup")]
+    let out = ""
+    for (key, label, href) in tabs {
+        out.push("<a class=\"admin-tab ${if key == active { "is-active" } else { "" }}\" href=\"${href}\">${esc(label)}</a>")
+    }
+    out
+}
+
+pub fn admin_layout(active: str, body: str) -> str {
+    "<nav class=\"admin-tabs\">${admin_tabs(active)}</nav>${body}"
+}
+
+pub fn admin_spaces_view(mut db: bsqlite.Database, spaces: Vec<Space>, current_space_id: i64, csrf: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let rows = ""
+    for sp in spaces {
+        rows.push("<tr><td><a href=\"/admin/spaces/${sp.id}/edit\">${esc(sp.name)}</a>${if sp.id == current_space_id { " (yours)" } else { "" }}</td><td>${sp.members_count}</td><td>${fmt_date_long(civil_from_days(sp.created_at / 86400))}</td><td class=\"table-actions\"><a class=\"btn btn-quiet btn-small\" href=\"/admin/spaces/${sp.id}/edit\">People &amp; invitations</a></td></tr>")
+    }
+    "<h1>Spaces</h1>
+<p class=\"page-intro\">Each family gets its own space. People only ever see the lists in theirs. You see who’s in each one, never their lists.</p>
+<div class=\"table-wrap\"><table><thead><tr><th>Name</th><th>People</th><th>Started</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+<h2>Make a space</h2>
+<p class=\"page-intro\">For another family. You’ll invite its first person next.</p>
+<div class=\"form-card\">
+  ${form_open("/admin/spaces", "post", csrf)}
+    <div class=\"form-field\"><label for=\"space_name\">Name</label><input type=\"text\" name=\"space[name]\" id=\"space_name\" required maxlength=\"80\" placeholder=\"e.g. The Garcias\"></div>
+    <div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("plus", "Make the space")}</button></div>
+  </form>
+</div>"
+}
+
+pub fn admin_users_view(mut db: bsqlite.Database, users: Vec<User>, current: User, csrf: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let rows = ""
+    for u in users {
+        let space_name = match find_space(mut db, u.space_id) { .Some(sp) => sp.name.clone(), .None => "" }
+        let pk_count = passkey_count(mut db, u.id)
+        let methods = ""
+        if !u.password_hash.is_empty() { methods.push("password") }
+        if pk_count > 0 {
+            if !methods.is_empty() { methods.push(" + ") }
+            methods.push("${pk_count} ${if pk_count == 1 { "passkey" } else { "passkeys" }}")
+        }
+        let two_step = if u.otp_enabled_at.is_some() { "<br><small>+ two-step verification</small>" } else { "" }
+        let methods_html = if methods.is_empty() { two_step } else { "${methods}${two_step}" }
+        let admin_cell = if u.id == current.id { "Yes (you)" } else { "${form_open("/admin/users/${u.id}", "patch", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">${if u.admin { "Yes: remove" } else { "No: make admin" }}</button><input type=\"hidden\" name=\"user[admin]\" value=\"${if u.admin { "0" } else { "1" }}\"></form>" }
+        let actions = if u.id == current.id { "" } else {
+            let reset = if pk_count > 0 || u.otp_enabled_at.is_some() { "${form_open("/admin/users/${u.id}/reset_security", "post", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">Reset sign-in</button></form>" } else { "" }
+            "${reset}${form_open("/admin/users/${u.id}/password_link", "post", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">Password reset link</button></form>${form_open("/admin/users/${u.id}", "delete", csrf)}<button type=\"submit\" class=\"btn btn-danger btn-small\">Delete</button></form>"
+        }
+        rows.push("<tr><td>${esc(u.display_name)}<br><small>${esc(u.email)}</small></td><td><a href=\"/admin/spaces/${u.space_id}/edit\">${esc(space_name)}</a>${if u.organizer { "<br><small>organizer</small>" } else { "" }}</td><td>${methods_html}</td><td>${admin_cell}</td><td class=\"table-actions\">${actions}</td></tr>")
+    }
+    "<div class=\"page-header\"><h1>People</h1><a class=\"btn btn-primary\" href=\"/admin/invitations/new\">${icon_labeled("user_plus", "Invite someone")}</a></div>
+<div class=\"table-wrap\"><table><thead><tr><th>Name</th><th>Space</th><th>Signs in with</th><th>Admin</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>"
+}
+
+pub fn admin_settings_view(mut db: bsqlite.Database, secret: str, csrf: str, current_email: str, app_name_v: str, app_url_v: str, smtp_host: str, smtp_port: str, smtp_user: str, smtp_from: str, christmas: bool) -> str needs { std.sys.Fs, std.sys.Env } {
+    let pw_saved = smtp_password(mut db, secret).is_some()
+    let tls = smtp_tls_flag(mut db, secret)
+    let configured = smtp_configured(mut db, secret)
+    let env_override = if std.sys.Env.var("APP_URL").is_some() { " Currently overridden by the APP_URL environment variable." } else { "" }
+    let email_chip = if configured { "<span class=\"status-chip status-completed\">${icon("check")}set up</span>" } else { "<span class=\"status-chip status-undone\">not set up</span>" }
+    "<h1>Settings</h1>
+<div class=\"form-card\">
+  ${form_open("/admin/settings", "patch", csrf)}
+    <div class=\"form-field\"><label for=\"settings_app_name\">App name</label><input type=\"text\" name=\"settings[app_name]\" id=\"settings_app_name\" value=\"${esc(app_name_v)}\" placeholder=\"Wishlists\"></div>
+    <div class=\"form-field\"><label for=\"settings_app_url\">Public address</label><input type=\"url\" name=\"settings[app_url]\" id=\"settings_app_url\" value=\"${esc(app_url_v)}\" placeholder=\"https://wishlists.example.com\"><small>Used for links in emails.${env_override}</small></div>
+    <div class=\"form-field\"><input type=\"checkbox\" name=\"settings[christmas_mode]\" id=\"settings_christmas_mode\" value=\"1\" ${if christmas { "checked" } else { "" }}><label for=\"settings_christmas_mode\">Christmas mode: snow falls on every page, for everyone</label></div>
+    <fieldset class=\"form-field\" id=\"email\">
+      <legend>Email (SMTP)</legend>
+      <p><small>Needed for emailed invitations and password resets. Without it, invitations give you a link to share yourself. Any SMTP service works (your email provider, Resend, Postmark, Mailgun...). SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD and SMTP_FROM environment variables fill in anything left blank.</small></p>
+      <div class=\"form-field\"><label for=\"settings_smtp_host\">SMTP host</label><input type=\"text\" name=\"settings[smtp_host]\" id=\"settings_smtp_host\" value=\"${esc(smtp_host)}\" placeholder=\"smtp.example.com\" autocapitalize=\"none\"></div>
+      <div class=\"form-field\"><label for=\"settings_smtp_port\">SMTP port</label><input type=\"number\" name=\"settings[smtp_port]\" id=\"settings_smtp_port\" value=\"${esc(smtp_port)}\" placeholder=\"587\" min=\"1\" max=\"65535\"></div>
+      <div class=\"form-field\"><label for=\"settings_smtp_user\">SMTP username</label><input type=\"text\" name=\"settings[smtp_user]\" id=\"settings_smtp_user\" value=\"${esc(smtp_user)}\" autocomplete=\"off\" autocapitalize=\"none\"></div>
+      <div class=\"form-field\"><label for=\"settings_smtp_password\">SMTP password</label><input type=\"password\" name=\"settings[smtp_password]\" id=\"settings_smtp_password\" autocomplete=\"new-password\" placeholder=\"${if pw_saved { "Saved; leave blank to keep it" } else { "" }}\">${if pw_saved { "<label class=\"inline-check\"><input type=\"checkbox\" name=\"settings[clear_smtp_password]\" value=\"1\"> Remove the saved password</label>" } else { "" }}</div>
+      <div class=\"form-field\"><label for=\"settings_smtp_from\">From address</label><input type=\"text\" name=\"settings[smtp_from]\" id=\"settings_smtp_from\" value=\"${esc(smtp_from)}\" placeholder=\"Wishlists <wishlists@example.com>\"></div>
+      <div class=\"form-field\"><input type=\"checkbox\" name=\"settings[smtp_tls]\" id=\"settings_smtp_tls\" value=\"1\" ${if tls { "checked" } else { "" }}><label for=\"settings_smtp_tls\">Use implicit TLS (usually port 465; port 587 uses STARTTLS automatically)</label></div>
+    </fieldset>
+    <div class=\"form-actions\"><input type=\"submit\" class=\"btn btn-primary\" value=\"Save settings\"></div>
+  </form>
+</div>
+<div class=\"form-card\">
+  <p>Email is ${email_chip}. Check it by sending a message to <strong>${esc(current_email)}</strong>. Save first.</p>
+  ${form_open("/admin/settings/test_email", "post", csrf)}<button type=\"submit\" class=\"btn\">${icon_labeled("send", "Send test email")}</button></form>
+</div>"
+}
+
+pub fn admin_backup_view(csrf: str) -> str {
+    "<h1>Backup</h1>
+<div class=\"form-card\">
+  <p>Download the whole app as one zip: the database and everyone's photos. Keep it safe.</p>
+  ${form_open("/admin/backup", "post", csrf)}<button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("download", "Download backup")}</button></form>
+</div>
+<div class=\"form-card\">
+  <h2>Restore</h2>
+  <p>Restore replaces everything on this server with what's in the backup. A safety copy of what's here now is saved first.</p>
+  ${form_open_enctype("/admin/backup/restore", csrf)}
+    <div class=\"form-field\"><label for=\"file\">Backup zip</label><input type=\"file\" name=\"file\" id=\"file\" accept=\".zip\" required></div>
+    <div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-danger\">${icon_labeled("upload", "Restore backup")}</button></div>
+  </form>
+</div>"
+}

@@ -1,0 +1,374 @@
+namespace blood_wishlist
+
+// Minimal QR code encoder (byte mode, error correction level M) that
+// renders an inline SVG. Ports HearthAuth::QrCode.
+
+fn qr_ecc_per_block(ver: i64) -> i64 {
+    match ver {
+        1 => 10, 2 => 16, 3 => 26, 4 => 18, 5 => 24, 6 => 16, 7 => 18, 8 => 22,
+        9 => 22, 10 => 26, 11 => 30, 12 => 22, 13 => 22, 14 => 24, 15 => 24,
+        16 => 28, 17 => 28, 18 => 26, 19 => 26, 20 => 26, 21 => 26, 22 => 28,
+        23 => 28, 24 => 28, 25 => 28, 26 => 28, 27 => 28, 28 => 28, 29 => 28,
+        30 => 28, 31 => 28, 32 => 28, 33 => 28, 34 => 28, 35 => 28, 36 => 28,
+        37 => 28, 38 => 28, 39 => 28, 40 => 28, _ => 28,
+    }
+}
+
+fn qr_ecc_blocks(ver: i64) -> i64 {
+    match ver {
+        1 => 1, 2 => 1, 3 => 1, 4 => 2, 5 => 2, 6 => 4, 7 => 4, 8 => 4,
+        9 => 5, 10 => 5, 11 => 5, 12 => 8, 13 => 9, 14 => 9, 15 => 10,
+        16 => 10, 17 => 11, 18 => 13, 19 => 14, 20 => 16, 21 => 17, 22 => 17,
+        23 => 18, 24 => 20, 25 => 21, 26 => 23, 27 => 25, 28 => 26, 29 => 28,
+        30 => 29, 31 => 31, 32 => 33, 33 => 35, 34 => 37, 35 => 38, 36 => 40,
+        37 => 43, 38 => 45, 39 => 47, 40 => 49, _ => 49,
+    }
+}
+
+fn qr_raw_modules(ver: i64) -> i64 {
+    let result = (16 * ver + 128) * ver + 64
+    if ver >= 2 {
+        let num_align = ver / 7 + 2
+        result -= (25 * num_align - 10) * num_align - 55
+        if ver >= 7 { result -= 36 }
+    }
+    result
+}
+
+fn qr_data_codewords(ver: i64) -> i64 {
+    qr_raw_modules(ver) / 8 - qr_ecc_per_block(ver) * qr_ecc_blocks(ver)
+}
+
+fn qr_gf_multiply(x: u8, y: u8) -> u8 {
+    let z: u64 = 0
+    let i: i64 = 7
+    while i >= 0 {
+        z = (z << 1) ^ ((z >> 7) * 0x11D)
+        z ^= ((y.to_u64() >> i.to_u64()) & 1) * x.to_u64()
+        i -= 1
+    }
+    z.to_u8()
+}
+
+fn qr_rs_divisor(degree: i64) -> Vec<u8> {
+    let result = Vec.with_capacity(degree.to_u64())
+    for _i in 0..degree - 1 { result.push(0u8) }
+    result.push(1u8)
+    let root: u8 = 1
+    for _step in 0..degree {
+        for j in 0..degree {
+            let v = qr_gf_multiply(result[j.to_u64()], root)
+            if j + 1 < result.len().to_i64() { v = v ^ result[(j + 1).to_u64()] }
+            try { let _ = Vec.set(mut result, j.to_u64(), v)? } catch { _ => () }
+        }
+        root = qr_gf_multiply(root, 0x02)
+    }
+    result
+}
+
+fn qr_rs_remainder(data: Vec<u8>, divisor: Vec<u8>) -> Vec<u8> {
+    let result = Vec.with_capacity(divisor.len())
+    for _i in 0..divisor.len() { result.push(0u8) }
+    for byte in data {
+        let factor = byte ^ result[0]
+        let shifted = Vec.with_capacity(divisor.len())
+        for i in 1..result.len() { shifted.push(result[i]) }
+        shifted.push(0u8)
+        for i in 0..divisor.len() { shifted[i] = shifted[i] ^ qr_gf_multiply(divisor[i], factor) }
+        result = shifted
+    }
+    result
+}
+
+pub struct QrState {
+    pub version: i64,
+    pub size: i64,
+    pub modules: Vec<bool>,
+    pub function: Vec<bool>,
+}
+
+fn qr_set(mut st: QrState, x: i64, y: i64, dark: bool) {
+    let idx = (y * st.size + x).to_u64()
+    try { let _ = Vec.set(mut st.modules, idx, dark)? } catch { _ => () }
+    try { let _ = Vec.set(mut st.function, idx, true)? } catch { _ => () }
+}
+
+fn qr_alignment_positions(st: QrState) -> Vec<i64> {
+    if st.version == 1 { return Vec.new<i64>() }
+    let num_align = st.version / 7 + 2
+    let step = ((st.version * 8 + num_align * 3 + 5) / (num_align * 4 - 4)) * 2
+    let result = Vec.new<i64>()
+    let position = st.size - 7
+    for _i in 0..num_align - 1 {
+        try { let _ = result.insert(0u64, position)? } catch { _ => () }
+        position -= step
+    }
+    try { let _ = result.insert(0u64, 6)? } catch { _ => () }
+    result
+}
+
+fn qr_format_bit(bits: i64, i: i64) -> bool { ((bits >> i) & 1) == 1 }
+
+fn qr_draw_format(mut st: QrState, mask: i64) {
+    let data = mask
+    let remainder = data
+    for _i in 0i64..10i64 { remainder = (remainder << 1) ^ ((remainder >> 9) * 0x537) }
+    let bits = ((data << 10) | remainder) ^ 0x5412
+    for i in 0i64..6i64 { qr_set(mut st, 8, i, qr_format_bit(bits, i)) }
+    qr_set(mut st, 8, 7, qr_format_bit(bits, 6))
+    qr_set(mut st, 8, 8, qr_format_bit(bits, 7))
+    qr_set(mut st, 7, 8, qr_format_bit(bits, 8))
+    for i in 9i64..15i64 { qr_set(mut st, 14 - i, 8, qr_format_bit(bits, i)) }
+    for i in 0i64..8i64 { qr_set(mut st, st.size - 1 - i, 8, qr_format_bit(bits, i)) }
+    for i in 8i64..15i64 { qr_set(mut st, 8, st.size - 15 + i, qr_format_bit(bits, i)) }
+    qr_set(mut st, 8, st.size - 8, true)
+}
+
+fn qr_draw_version(mut st: QrState) {
+    if st.version < 7 { return }
+    let remainder = st.version
+    for _i in 0i64..12i64 { remainder = (remainder << 1) ^ ((remainder >> 11) * 0x1F25) }
+    let bits = (st.version << 12) | remainder
+    for i in 0i64..18i64 {
+        let dark = qr_format_bit(bits, i)
+        let a = st.size - 11 + i % 3
+        let b = i / 3
+        qr_set(mut st, a, b, dark)
+        qr_set(mut st, b, a, dark)
+    }
+}
+
+fn qr_draw_function(mut st: QrState) {
+    for i in 0i64..st.size {
+        qr_set(mut st, 6, i, i % 2 == 0)
+        qr_set(mut st, i, 6, i % 2 == 0)
+    }
+    let centers = [(3i64, 3i64), (st.size - 4, 3), (3, st.size - 4)]
+    for (cx, cy) in centers {
+        for dy_idx in 0i64..9i64 {
+            for dx_idx in 0i64..9i64 {
+                let dx = dx_idx - 4
+                let dy = dy_idx - 4
+                let x = cx + dx
+                let y = cy + dy
+                if x >= 0 && x < st.size && y >= 0 && y < st.size {
+                    let dist = if dx.abs() > dy.abs() { dx.abs() } else { dy.abs() }
+                    qr_set(mut st, x, y, dist != 2 && dist != 4)
+                }
+            }
+        }
+    }
+    let positions = qr_alignment_positions(st)
+    let last = positions.len() - 1
+    for i in 0..positions.len() {
+        for j in 0..positions.len() {
+            if (i == 0 && j == 0) || (i == 0 && j == last) || (i == last && j == 0) { continue }
+            let cx = positions[i]
+            let cy = positions[j]
+            for dy_idx in 0i64..5i64 {
+                for dx_idx in 0i64..5i64 {
+                    let dx = dx_idx - 2
+                    let dy = dy_idx - 2
+                    let dist = if dx.abs() > dy.abs() { dx.abs() } else { dy.abs() }
+                    qr_set(mut st, cx + dx, cy + dy, dist != 1)
+                }
+            }
+        }
+    }
+    qr_draw_format(mut st, 0)
+    qr_draw_version(mut st)
+}
+
+fn qr_mask_bit(mask: i64, x: i64, y: i64) -> bool {
+    match mask {
+        0 => (x + y) % 2 == 0,
+        1 => y % 2 == 0,
+        2 => x % 3 == 0,
+        3 => (x + y) % 3 == 0,
+        4 => ((x / 3) + (y / 2)) % 2 == 0,
+        5 => (x * y % 2 + x * y % 3) % 2 == 0,
+        6 => ((x * y % 2) + (x * y % 3)) % 2 == 0,
+        _ => (((x + y) % 2) + (x * y % 3)) % 2 == 0,
+    }
+}
+
+fn qr_apply_mask(mut st: QrState, mask: i64) {
+    for y in 0i64..st.size {
+        for x in 0i64..st.size {
+            if !st.function[(y * st.size + x).to_u64()] && qr_mask_bit(mask, x, y) {
+                let idx = (y * st.size + x).to_u64()
+                let cur = st.modules[idx]
+                try { let _ = Vec.set(mut st.modules, idx, !cur)? } catch { _ => () }
+            }
+        }
+    }
+}
+
+fn qr_penalty(st: QrState) -> i64 {
+    let score: i64 = 0
+    let all_lines = Vec.new<Vec<bool>>()
+    for y in 0i64..st.size {
+        let row = Vec.with_capacity(st.size.to_u64())
+        for x in 0i64..st.size { row.push(st.modules[(y * st.size + x).to_u64()]) }
+        all_lines.push(row.clone())
+    }
+    for x in 0i64..st.size {
+        let col = Vec.with_capacity(st.size.to_u64())
+        for y in 0i64..st.size { col.push(st.modules[(y * st.size + x).to_u64()]) }
+        all_lines.push(col)
+    }
+    for line in all_lines {
+        let run: i64 = 1
+        for i in 1..line.len() {
+            if line[i] == line[i - 1] { run += 1 } else {
+                if run >= 5 { score += run - 2 }
+                run = 1
+            }
+        }
+        if run >= 5 { score += run - 2 }
+        if line.len().to_i64() >= 11 {
+            for start in 0..line.len() - 10 {
+                let pat = [true, false, true, true, true, false, true, false, false, false, false]
+                let match1 = true
+                for k in 0..11 { if line[start + k] != pat[k] { match1 = false } }
+                let pat2 = [false, false, false, false, true, false, true, true, true, false, true]
+                let match2 = true
+                for k in 0..11 { if line[start + k] != pat2[k] { match2 = false } }
+                if match1 || match2 { score += 40 }
+            }
+        }
+    }
+    for y in 0i64..st.size - 1 {
+        for x in 0i64..st.size - 1 {
+            let c = st.modules[(y * st.size + x).to_u64()]
+            if c == st.modules[(y * st.size + x + 1).to_u64()] && c == st.modules[((y + 1) * st.size + x).to_u64()] && c == st.modules[((y + 1) * st.size + x + 1).to_u64()] { score += 3 }
+        }
+    }
+    let total = st.size * st.size
+    let dark: i64 = 0
+    for v in st.modules { if v { dark += 1 } }
+    let k = ((dark * 20 - total * 10).abs() + total - 1) / total - 1
+    score + k * 10
+}
+
+pub fn qr_code_svg(text: str) -> str {
+    let data = Vec.new<u8>()
+    for b in str_bytes(text) { data.push(b) }
+    let version: i64 = 1
+    while version <= 40 && qr_data_codewords(version) * 8 < 4 + (if version <= 9 { 8i64 } else { 16i64 }) + data.len().to_i64() * 8 {
+        version += 1
+    }
+    if version > 40 { return "" }
+    let size = version * 4 + 17
+    let st = QrState { version, size, modules: Vec.with_capacity((size * size).to_u64()), function: Vec.with_capacity((size * size).to_u64()) }
+    for _i in 0..size * size { st.modules.push(false); st.function.push(false) }
+    let bits = Vec.new<bool>()
+    for k in 0i64..4i64 { bits.push(k == 1) }
+    let cc_bits: i64 = if version <= 9 { 8 } else { 16 }
+    let shift = cc_bits - 1
+    while shift >= 0 {
+        bits.push(((data.len().to_i64() >> shift) & 1) == 1)
+        shift -= 1
+    }
+    for b in data {
+        let sh: i64 = 7
+        while sh >= 0 {
+            bits.push(((b.to_u64() >> sh.to_u64()) & 1) == 1)
+            sh -= 1
+        }
+    }
+    let capacity = qr_data_codewords(version) * 8
+    let term = capacity - bits.len().to_i64()
+    if term > 4 { term = 4 }
+    if term > 0 { for _i in 0..term { bits.push(false) } }
+    while bits.len() % 8 != 0 { bits.push(false) }
+    let codewords = Vec.new<u8>()
+    for i in 0..bits.len() / 8 {
+        let v: u8 = 0
+        for k in 0..8 {
+            if bits[i * 8 + k] { v = v | ((1u64 << (7 - k)) & 0xFF).to_u8() }
+        }
+        codewords.push(v)
+    }
+    let pads = [0xECu8, 0x11u8]
+    let pi: i64 = 0
+    while codewords.len().to_i64() < qr_data_codewords(version) {
+        codewords.push(pads[(pi % 2).to_u64()])
+        pi += 1
+    }
+    let num_blocks = qr_ecc_blocks(version)
+    let ecc_len = qr_ecc_per_block(version)
+    let raw_total = qr_raw_modules(version) / 8
+    let num_short = num_blocks - raw_total % num_blocks
+    let short_len = raw_total / num_blocks
+    let divisor = qr_rs_divisor(ecc_len)
+    let blocks = Vec.new<Vec<u8>>()
+    let offset: i64 = 0
+    for i in 0i64..num_blocks {
+        let length = short_len - ecc_len + (if i < num_short { 0 } else { 1 })
+        let block = Vec.new<u8>()
+        for k in 0i64..length { block.push(codewords[(offset + k).to_u64()]) }
+        offset += length
+        let ecc = qr_rs_remainder(block, divisor)
+        if i < num_short {
+            let padded = Vec.new<u8>()
+            for b in block { padded.push(b) }
+            padded.push(0u8)
+            for b in ecc { padded.push(b) }
+            blocks.push(padded)
+        } else {
+            let full = Vec.new<u8>()
+            for b in block { full.push(b) }
+            for b in ecc { full.push(b) }
+            blocks.push(full)
+        }
+    }
+    let interleaved = Vec.new<u8>()
+    let block_len = blocks[0].len()
+    for i in 0..block_len {
+        for j in 0..blocks.len() {
+            if i == (short_len - ecc_len).to_u64() && j.to_i64() < num_short { continue }
+            interleaved.push(blocks[j][i])
+        }
+    }
+    qr_draw_function(mut st)
+    let total_bits = interleaved.len().to_i64() * 8
+    let bit_index: i64 = 0
+    let right = st.size - 1
+    while right >= 1 {
+        if right == 6 { right = 5 }
+        let upward = (right + 1) % 2 == 0
+        for vert in 0i64..st.size {
+            let y = if upward { st.size - 1 - vert } else { vert }
+            for j in 0i64..2i64 {
+                let x = right - j
+                if !st.function[(y * st.size + x).to_u64()] && bit_index < total_bits {
+                    try { let _ = Vec.set(mut st.modules, (y * st.size + x).to_u64(), ((interleaved[(bit_index / 8).to_u64()].to_u64() >> (7u64 - (bit_index % 8).to_u64())) & 1u64) == 1u64)? } catch { _ => () }
+                    bit_index += 1
+                }
+            }
+        }
+        right -= 2
+    }
+    let best_mask: i64 = 0
+    let best_score: i64 = -1
+    for mask in 0i64..8i64 {
+        qr_apply_mask(mut st, mask)
+        qr_draw_format(mut st, mask)
+        let score = qr_penalty(st)
+        qr_apply_mask(mut st, mask)
+        if best_score < 0 || score < best_score { best_score = score; best_mask = mask }
+    }
+    qr_apply_mask(mut st, best_mask)
+    qr_draw_format(mut st, best_mask)
+    let extent = st.size + 8
+    let path = ""
+    for y in 0i64..st.size {
+        for x in 0i64..st.size {
+            if st.modules[(y * st.size + x).to_u64()] {
+                path.push("M${x + 4} ${y + 4}h1v1h-1z")
+            }
+        }
+    }
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"qr-code\" viewBox=\"0 0 ${extent} ${extent}\" role=\"img\" aria-label=\"QR code for your authenticator app\" shape-rendering=\"crispEdges\"><rect class=\"qr-light\" width=\"${extent}\" height=\"${extent}\"/><path class=\"qr-dark\" d=\"${path}\"/></svg>"
+}

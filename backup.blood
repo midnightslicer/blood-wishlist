@@ -1,0 +1,287 @@
+namespace blood_wishlist
+
+// Backup: the whole app in one zip (manifest.json + database.sqlite3 +
+// files/<user_id>-<version> for photos), and restore, which replaces
+// the database. Ports Backup. Photos live in the database here, so the
+// database alone restores them; the files/ entries keep the format.
+
+pub fn backup_create(mut db: bsqlite.Database, secret: str, db_path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let tmp = "storage/backup-tmp-${unix_now()}.sqlite3"
+    let vacuumed = try { let _ = exec_p(mut db, "VACUUM INTO '${tmp}'", Vec.new<bsqlite.OwnedVal>())?; true } catch { _ => false }
+    let db_bytes = if vacuumed {
+        try { std.sys.Fs.read(tmp)? } catch { _ => return .None }
+    } else {
+        try { std.sys.Fs.read(db_path)? } catch { _ => return .None }
+    }
+    let manifest = "{\"format\":1,\"app\":\"${app_name(mut db, secret)}\",\"people\":${user_count(mut db)},\"spaces\":${count_rows(mut db, "SELECT COUNT(*) FROM spaces")},\"wishes\":${count_rows(mut db, "SELECT COUNT(*) FROM wishes")},\"files\":${photo_count(mut db)}}"
+    let archive = zip.Archive.new()
+    try { archive.put("manifest.json", str_bytes(manifest), zip.Method.Stored)? } catch { _ => return .None }
+    try { archive.put("database.sqlite3", db_bytes.view_of(), zip.Method.Stored)? } catch { _ => return .None }
+    for photo in all_photos(mut db) {
+        try { archive.put("files/${photo.user_id}-${photo.version}", photo.data.view_of(), zip.Method.Stored)? } catch { _ => () }
+    }
+    .Some(archive.to_bytes())
+}
+
+fn count_rows(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, sql)? } catch { _ => return 0 }
+    if rows.is_empty() { 0 } else { v_int(rows[0], 0) }
+}
+
+pub fn all_photos(mut db: bsqlite.Database) -> Vec<Photo> needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT id, user_id, version, content_type, data, created_at FROM photos ORDER BY id")? } catch { _ => return Vec.new<Photo>() }
+    let out = Vec.new<Photo>()
+    for row in rows {
+        let raw = v_blob(row, 4) ?? continue
+        let data = Vec.with_capacity(raw.len())
+        for b in raw { data.push(b) }
+        out.push(Photo { id: v_int(row, 0), user_id: v_int(row, 1), version: v_text(row, 2), content_type: v_text(row, 3), data, created_at: v_int(row, 5) })
+    }
+    out
+}
+
+// ---------- backups made by the Rails app ----------
+// A Rails backup is the same zip, but its database uses Rails' schema:
+// datetime text instead of Unix seconds, plaintext tokens instead of
+// digests, bcrypt passwords, and Active Storage for photos. Restoring one
+// converts it into this app's schema here, silently: the backup page and
+// its messages don't change. Passwords can't come across (bcrypt isn't
+// verifiable here), so those accounts sign in with an email link or reset
+// their password; two-step secrets are encrypted under another server's
+// key, so they're turned off, as Rails itself does on a foreign restore.
+
+fn is_rails_db(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")? } catch { _ => return false }
+    if rows.is_empty() { return false }
+    v_text(rows[0], 0).contains("encrypted_password")
+}
+
+/// A Rails datetime cell: text "2026-12-05 15:24:59.534565" (or already a
+/// number, defensively) to Unix seconds.
+fn dt_cell(row: [bsqlite.OwnedVal], i: u64) -> Option<i64> {
+    let t = v_text(row, i)
+    if !t.is_empty() {
+        match parse_datetime(t) { .Some(n) => return .Some(n), .None => () }
+    }
+    v_opt_int(row, i)
+}
+
+fn req_dt(row: [bsqlite.OwnedVal], i: u64) -> i64 { dt_cell(row, i) ?? 0 }
+
+/// A plaintext token cell (Rails) to this app's SHA-256 digest, or NULL.
+fn token_digest(row: [bsqlite.OwnedVal], i: u64) -> bsqlite.OwnedVal {
+    match v_opt_text(row, i) { .Some(s) if !s.is_empty() => p_text(hash_token(s)), _ => p_opt_text(.None) }
+}
+
+fn ins_ok(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> bool needs { std.sys.Fs } {
+    try { let _ = exec_p(mut db, sql, params)?; true } catch { _ => false }
+}
+
+fn pipe_clean(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c != '|' && c != '\n' && c != '\r' { out.push_char(c) }
+    }
+    out
+}
+
+/// One scalar from a JSON object: a quoted string (unescaped), a number or
+/// boolean as written, or .None for missing/null.
+fn json_scalar(json: str, key: str) -> Option<str> {
+    let needle = "\"${key}\""
+    let idx = json.find(needle) ?? return .None
+    let i = idx + needle.len()
+    while i < json.len() && (json.byte(i) == 32 || json.byte(i) == 9 || json.byte(i) == 10 || json.byte(i) == 13 || json.byte(i) == 58) { i += 1 }
+    if i >= json.len() { return .None }
+    let b = json.byte(i)
+    if b == 34 {
+        i += 1
+        let out = ""
+        while i < json.len() {
+            let c = json.byte(i)
+            if c == 34 { return .Some(out) }
+            if c == 92 && i + 1 < json.len() {
+                match json.byte(i + 1) {
+                    34 => { out.push_char(char_of_byte(34)); i += 2 }
+                    92 => { out.push_char(char_of_byte(92)); i += 2 }
+                    47 => { out.push_char(char_of_byte(47)); i += 2 }
+                    110 => { out.push_char(char_of_byte(10)); i += 2 }
+                    116 => { out.push_char(char_of_byte(9)); i += 2 }
+                    114 => { out.push_char(char_of_byte(13)); i += 2 }
+                    _ => { out.push_char(char_of_byte(json.byte(i + 1))); i += 2 }
+                }
+            } else {
+                out.push_char(char_of_byte(c))
+                i += 1
+            }
+        }
+        return .None
+    }
+    if b == 110 && i + 3 < json.len() && json[i..i + 4].clone() == "null" { return .None }
+    let start = i
+    while i < json.len() && json.byte(i) != 44 && json.byte(i) != 125 && json.byte(i) != 32 && json.byte(i) != 9 && json.byte(i) != 10 && json.byte(i) != 13 { i += 1 }
+    if start == i { return .None }
+    .Some(json[start..i].clone())
+}
+
+fn json_scalar_or(json: str, key: str) -> str {
+    match json_scalar(json, key) { .Some(v) => v, .None => "" }
+}
+
+fn json_dt(json: str, key: str) -> str {
+    match json_scalar(json, key) { .Some(v) => match parse_datetime(v) { .Some(n) => "${n}", .None => "" }, .None => "" }
+}
+
+/// Rails stores a gift's purchase as a JSON attributes hash; this app uses
+/// a pipe-delimited record in the same field order as `remember_purchase`.
+fn convert_used_purchase(json: str) -> Option<str> {
+    if json.trim().is_empty() { return .None }
+    let fields = Vec.new<str>()
+    fields.push(json_scalar_or(json, "user_id"))
+    fields.push(json_scalar_or(json, "recorded_by_id"))
+    fields.push(pipe_clean(json_scalar_or(json, "buyer_name")))
+    fields.push(json_scalar_or(json, "quantity"))
+    fields.push(json_dt(json, "created_at"))
+    fields.push(json_dt(json, "updated_at"))
+    fields.push(pipe_clean(json_scalar_or(json, "seen_name")))
+    fields.push(json_scalar_or(json, "seen_price_cents"))
+    fields.push(pipe_clean(json_scalar_or(json, "seen_link")))
+    fields.push(json_scalar_or(json, "seen_quantity"))
+    fields.push(json_scalar_or(json, "progress"))
+    fields.push(pipe_clean(json_scalar_or(json, "tracking")))
+    fields.push(json_scalar_or(json, "paid_cents"))
+    fields.push(json_scalar_or(json, "birthday_on"))
+    let out = ""
+    let first = true
+    for f in fields {
+        if !first { out.push_char(char_of_byte(124)) }
+        first = false
+        out.push(f)
+    }
+    .Some(out)
+}
+
+/// Copy a Rails-schema database into a fresh database in this app's
+/// schema. Returns false if anything doesn't copy; the caller keeps the
+/// original file untouched in that case.
+fn convert_rails_db(mut src: bsqlite.Database, dest_path: str) -> bool needs { std.sys.Fs } {
+    let dst = try { open_db(dest_path)? } catch { _ => return false }
+    try { let _ = migrate(mut dst)? } catch { _ => { close_db(move dst); return false } }
+
+    let rows = try { query_rows0(mut src, "SELECT id, name, created_at, updated_at FROM spaces ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        if !ins_ok(mut dst, "INSERT INTO spaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            [p_int(v_int(row, 0)), p_text(v_text(row, 1)), p_int(req_dt(row, 2)), p_int(req_dt(row, 3))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT id, space_id, email, reset_password_token, reset_password_sent_at, remember_created_at, remember_token, session_token, display_name, color, birthday, admin, organizer, webauthn_id, created_at, updated_at, share_token, christmas_nudged_on, birthday_nudged_on, last_seen_version, birthday_prompt_dismissed_at FROM users ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        if !ins_ok(mut dst, "INSERT INTO users (id, space_id, email, password_hash, reset_password_token_digest, reset_password_sent_at, remember_token_digest, remember_created_at, session_token, display_name, color, birthday, admin, organizer, webauthn_id, otp_secret, otp_enabled_at, otp_last_used_step, otp_recovery_codes, created_at, updated_at, share_token, christmas_nudged_on, birthday_nudged_on, last_seen_version, birthday_prompt_dismissed_at) VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, NULL, NULL, NULL, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            [p_int(v_int(row, 0)), p_int(v_int(row, 1)), p_text(v_text(row, 2)), token_digest(row, 3), p_opt_int(dt_cell(row, 4)), token_digest(row, 6), p_opt_int(dt_cell(row, 5)), p_opt_text(v_opt_text(row, 7)), p_text(v_text(row, 8)), p_text(v_text(row, 9)), p_opt_text(v_opt_text(row, 10)), p_bool(v_bool(row, 11)), p_bool(v_bool(row, 12)), p_opt_text(v_opt_text(row, 13)), p_int(req_dt(row, 14)), p_int(req_dt(row, 15)), p_opt_text(v_opt_text(row, 16)), p_opt_text(v_opt_text(row, 17)), p_opt_text(v_opt_text(row, 18)), p_opt_text(v_opt_text(row, 19)), p_opt_int(dt_cell(row, 20))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT id, user_id, name, price_cents, link, quantity, changed_at, removed_at, created_at, updated_at, position FROM wishes ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        if !ins_ok(mut dst, "INSERT INTO wishes (id, user_id, name, price_cents, link, quantity, changed_at, removed_at, created_at, updated_at, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            [p_int(v_int(row, 0)), p_int(v_int(row, 1)), p_text(v_text(row, 2)), p_int(v_int(row, 3)), p_opt_text(v_opt_text(row, 4)), p_int(v_int(row, 5)), p_opt_int(dt_cell(row, 6)), p_opt_int(dt_cell(row, 7)), p_int(req_dt(row, 8)), p_int(req_dt(row, 9)), p_int(v_int(row, 10))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT id, wish_id, user_id, quantity, created_at, updated_at, seen_name, seen_price_cents, seen_link, seen_quantity, recorded_by_id, buyer_name, progress, tracking, paid_cents, birthday_on FROM purchases ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        if !ins_ok(mut dst, "INSERT INTO purchases (id, wish_id, user_id, quantity, created_at, updated_at, seen_name, seen_price_cents, seen_link, seen_quantity, recorded_by_id, buyer_name, progress, tracking, paid_cents, birthday_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            [p_int(v_int(row, 0)), p_int(v_int(row, 1)), p_opt_int(v_opt_int(row, 2)), p_int(v_int(row, 3)), p_int(req_dt(row, 4)), p_int(req_dt(row, 5)), p_opt_text(v_opt_text(row, 6)), p_opt_int(v_opt_int(row, 7)), p_opt_text(v_opt_text(row, 8)), p_opt_int(v_opt_int(row, 9)), p_opt_int(v_opt_int(row, 10)), p_opt_text(v_opt_text(row, 11)), p_int(v_int(row, 12)), p_opt_text(v_opt_text(row, 13)), p_opt_int(v_opt_int(row, 14)), p_opt_text(v_opt_text(row, 15))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT id, user_id, giver_id, giver_name, wish_id, name, price_cents, link, quantity, given_on, bought, created_at, updated_at, received, used_purchase, paid_cents FROM gifts ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        let used: Option<str> = match v_opt_text(row, 14) { .Some(j) => convert_used_purchase(j), .None => .None }
+        if !ins_ok(mut dst, "INSERT INTO gifts (id, user_id, giver_id, giver_name, wish_id, name, price_cents, link, quantity, given_on, bought, created_at, updated_at, received, used_purchase, paid_cents) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            [p_int(v_int(row, 0)), p_int(v_int(row, 1)), p_opt_int(v_opt_int(row, 2)), p_opt_text(v_opt_text(row, 3)), p_opt_int(v_opt_int(row, 4)), p_text(v_text(row, 5)), p_int(v_int(row, 6)), p_opt_text(v_opt_text(row, 7)), p_int(v_int(row, 8)), p_text(v_text(row, 9)), p_bool(v_bool(row, 10)), p_int(req_dt(row, 11)), p_int(req_dt(row, 12)), p_bool(v_bool(row, 13)), p_opt_text(used), p_opt_int(v_opt_int(row, 15))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT id, space_id, invited_by_id, email, note, token, organizer, expires_at, accepted_at, created_at, updated_at FROM invitations ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        if !ins_ok(mut dst, "INSERT INTO invitations (id, space_id, invited_by_id, email, note, token_digest, organizer, expires_at, accepted_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            [p_int(v_int(row, 0)), p_int(v_int(row, 1)), p_opt_int(v_opt_int(row, 2)), p_opt_text(v_opt_text(row, 3)), p_opt_text(v_opt_text(row, 4)), token_digest(row, 5), p_bool(v_bool(row, 6)), p_int(req_dt(row, 7)), p_opt_int(dt_cell(row, 8)), p_int(req_dt(row, 9)), p_int(req_dt(row, 10))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT id, user_id, token_digest, code_digest, code_attempts, expires_at, created_at, updated_at FROM sign_in_links ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        if !ins_ok(mut dst, "INSERT INTO sign_in_links (id, user_id, token_digest, code_digest, code_attempts, expires_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            [p_int(v_int(row, 0)), p_int(v_int(row, 1)), p_text(v_text(row, 2)), p_opt_text(v_opt_text(row, 3)), p_int(v_int(row, 4)), p_int(req_dt(row, 5)), p_int(req_dt(row, 6)), p_int(req_dt(row, 7))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT id, user_id, external_id, public_key, algorithm, sign_count, transports, backed_up, name, last_used_at, created_at, updated_at FROM passkeys ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        let key = v_blob(row, 3) ?? continue
+        if !ins_ok(mut dst, "INSERT INTO passkeys (id, user_id, external_id, public_key, algorithm, sign_count, transports, backed_up, name, last_used_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            [p_int(v_int(row, 0)), p_int(v_int(row, 1)), p_text(v_text(row, 2)), p_blob(key), p_int(v_int(row, 4)), p_int(v_int(row, 5)), p_opt_text(v_opt_text(row, 6)), p_bool(v_bool(row, 7)), p_text(v_text(row, 8)), p_opt_int(dt_cell(row, 9)), p_int(req_dt(row, 10)), p_int(req_dt(row, 11))]) { close_db(move dst); return false }
+    }
+
+    let rows = try { query_rows0(mut src, "SELECT key, value FROM settings ORDER BY id")? } catch { _ => { close_db(move dst); return false } }
+    for row in rows {
+        if !ins_ok(mut dst, "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            [p_text(v_text(row, 0)), p_opt_text(v_opt_text(row, 1))]) { close_db(move dst); return false }
+    }
+
+    close_db(move dst)
+    true
+}
+
+pub struct BackupResult {
+    pub ok: bool,
+    pub message: str,
+}
+
+pub fn backup_restore(mut db: bsqlite.Database, secret: str, data: [u8], replace: bool, db_path: str) -> BackupResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let archive = try { zip.Archive.from_bytes(data)? } catch { _ => return BackupResult { ok: false, message: "That file isn't a backup this app can read." } }
+    let manifest_bytes = try { archive.bytes("manifest.json", zip.Options.default())? } catch { _ => return BackupResult { ok: false, message: "That zip isn't a backup from this app." } }
+    let manifest = try { std.bytes.to_str(manifest_bytes.view_of())? } catch { _ => return BackupResult { ok: false, message: "That zip isn't a backup from this app." } }
+    let format = json_get_u64(manifest, "format") ?? return BackupResult { ok: false, message: "That zip isn't a backup from this app." }
+    if format > 1 { return BackupResult { ok: false, message: "That backup is from a newer version of the app. Update this server first." } }
+    if user_count(mut db) > 0 && !replace {
+        return BackupResult { ok: false, message: "This server already has accounts. Restore only goes onto a fresh install." }
+    }
+    let db_bytes = try { archive.bytes("database.sqlite3", zip.Options.default())? } catch { _ => return BackupResult { ok: false, message: "That backup has no database." } }
+    let tmp = "storage/restore-tmp-${unix_now()}.sqlite3"
+    try { std.sys.Fs.write(tmp, db_bytes)? } catch { _ => return BackupResult { ok: false, message: "Couldn't write the restored database." } }
+    let check = try { open_db(tmp)? } catch { _ => return BackupResult { ok: false, message: "The database in that backup is damaged." } }
+    let integrity = try { let _ = exec0_fail(mut check, "PRAGMA integrity_check")?; true } catch { _ => false }
+    close_db(move check)
+    if !integrity { return BackupResult { ok: false, message: "The database in that backup is damaged." } }
+    let final_tmp = tmp
+    let probe = try { open_db(tmp)? } catch { _ => return BackupResult { ok: false, message: "The database in that backup is damaged." } }
+    if is_rails_db(mut probe) {
+        let converted = "storage/restore-converted-${unix_now()}.sqlite3"
+        let ok = convert_rails_db(mut probe, converted)
+        close_db(move probe)
+        if !ok { return BackupResult { ok: false, message: "That file isn't a backup this app can read." } }
+        final_tmp = converted
+    } else {
+        close_db(move probe)
+    }
+    let safety_note = ""
+    if user_count(mut db) > 0 {
+        try { std.sys.Fs.make_dir_all("storage/backups")? } catch { _ => () }
+        let safety = "storage/backups/before-restore-${unix_now()}.sqlite3"
+        exec_ignore(mut db, "VACUUM INTO '${safety}'", Vec.new<bsqlite.OwnedVal>())
+        safety_note = " What was here before is saved as ${safety} in storage/backups."
+    }
+    try { std.sys.Fs.rename(final_tmp, db_path)? } catch { _ => return BackupResult { ok: false, message: "Couldn't replace the database." } }
+    let new_db = try { open_db(db_path)? } catch { _ => return BackupResult { ok: false, message: "Couldn't open the restored database." } }
+    try { migrate(mut new_db)? } catch { _ => () }
+    let cleared_smtp = false
+    let raw_settings = try { query_rows0(mut new_db, "SELECT key FROM settings")? } catch { _ => Vec.new<Vec<bsqlite.OwnedVal>>() }
+    for row in raw_settings {
+        let key = v_text(row, 0)
+        if setting_get(mut new_db, secret, key).is_none() && setting_raw(mut new_db, key).is_some() {
+            if key == "smtp_password" { cleared_smtp = true }
+            exec_ignore(mut new_db, "DELETE FROM settings WHERE key = ?1", [p_text(key)])
+        }
+    }
+    let people = user_count(mut new_db)
+    let spaces = count_rows(mut new_db, "SELECT COUNT(*) FROM spaces")
+    close_db(move new_db)
+    let smtp_note = if cleared_smtp { " Enter the email (SMTP) password again in Admin > Settings." } else { "" }
+    BackupResult { ok: true, message: "Restored ${people} ${pluralize(people, "person", "people")} in ${spaces} ${pluralize(spaces, "space", "spaces")}. Sign in as usual.${smtp_note}${safety_note}" }
+}

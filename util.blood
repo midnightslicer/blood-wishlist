@@ -1,0 +1,774 @@
+namespace blood_wishlist
+
+/// HTML-escape user text for interpolation into markup.
+pub fn esc(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        match c {
+            '&' => out.push("&amp;"),
+            '<' => out.push("&lt;"),
+            '>' => out.push("&gt;"),
+            '"' => out.push("&quot;"),
+            '\'' => out.push("&#39;"),
+            _ => out.push_char(c),
+        }
+    }
+    out
+}
+
+pub fn squish(s: str) -> str {
+    let out = ""
+    let pending = false
+    for c in s.chars() {
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            pending = true
+        } else {
+            if pending && out.len() > 0 { out.push(" ") }
+            out.push_char(c)
+            pending = false
+        }
+    }
+    out
+}
+
+pub fn trim_or(s: str, dflt: str) -> str {
+    let t = s.trim()
+    if t.is_empty() { dflt } else { t }
+}
+
+pub fn parse_i64_safe(s: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(s.trim())?) } catch { _ => .None }
+}
+
+pub fn parse_u64_safe(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s.trim())?) } catch { _ => .None }
+}
+
+pub fn parse_hex_u64(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.len() < 3 || t[0..2] != "0x" { return .None }
+    let v: u64 = 0
+    for i in 2..t.len() {
+        let d = hex_value(t.byte(i).to_u32()) ?? return .None
+        v = v * 16 + d.to_u64()
+    }
+    .Some(v)
+}
+
+pub fn char_of_byte(b: u8) -> std.text.Char {
+    std.text.Char.check(b.to_u32()) ?? '?'
+}
+
+pub fn to_lower_ascii(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        out.push_char(if c >= 'A' && c <= 'Z' { std.text.lower_char(c) } else { c })
+    }
+    out
+}
+
+pub fn eq_ci(a: str, b: str) -> bool { to_lower_ascii(a) == to_lower_ascii(b) }
+
+pub fn pluralize(n: i64, singular: str, plural: str) -> str {
+    if n == 1 { "1 $singular" } else { "${n} $plural" }
+}
+
+pub fn possessive(name: str) -> str {
+    if name.ends_with("s") { "${name}'" } else { "${name}'s" }
+}
+
+pub fn initials(name: str) -> str {
+    let parts = Vec.new<str>()
+    for w in name.split(" ") {
+        if !w.trim().is_empty() { parts.push(w.trim()) }
+    }
+    if parts.is_empty() { return "?" }
+    let first = std.text.decode_char(parts[0], 0).c
+    let out = ""
+    out.push_char(std.text.upper_char(first))
+    if parts.len() >= 2 {
+        let second = std.text.decode_char(parts[1], 0).c
+        out.push_char(std.text.upper_char(second))
+    }
+    out
+}
+
+pub fn contrast_color(hex: str) -> str {
+    let h = hex.trim()
+    let h = if h.starts_with("#") { h[1..h.len()].clone() } else { h }
+    if h.len() != 6 { return "#ffffff" }
+    let r = parse_hex_u64("0x$h[0..2]") ?? return "#ffffff"
+    let g = parse_hex_u64("0x$h[2..4]") ?? return "#ffffff"
+    let b = parse_hex_u64("0x$h[4..6]") ?? return "#ffffff"
+    let lum = (0.2126 * r.to_f64() + 0.7152 * g.to_f64() + 0.0722 * b.to_f64()) / 255.0
+    if lum > 0.55 { "#111827" } else { "#ffffff" }
+}
+
+pub fn money(cents: i64) -> str {
+    let dollars = cents / 100
+    let frac = cents % 100
+    if frac == 0 {
+        let out = "$"
+        out.push("$dollars")
+        out
+    } else if frac < 10 {
+        let out = "$"
+        out.push("$dollars")
+        out.push(".0$frac")
+        out
+    } else {
+        let out = "$"
+        out.push("$dollars")
+        out.push(".$frac")
+        out
+    }
+}
+
+pub enum PriceRead {
+    Blank
+    Unreadable
+    Ok { cents: i64 }
+}
+
+/// Port of `Price.read`: strips $, commas, spaces, NBSP; `24.99`, `.99`, `24.` allowed.
+pub fn parse_price(text: str) -> PriceRead {
+    let cleaned = ""
+    let bytes: [u8] = text
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] == 0xA0 {
+            i += 2
+            continue
+        }
+        if b == 36 || b == 44 || b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+            continue
+        }
+        cleaned.push_byte(b)
+        i += 1
+    }
+    if cleaned.is_empty() { return .Blank }
+    let parts = cleaned.split(".")
+    if parts.len() > 2 { return .Unreadable }
+    let int_part = parts[0]
+    let frac_part = if parts.len() == 2 { parts[1] } else { "" }
+    if !int_part.is_empty() && !all_digits(int_part) { return .Unreadable }
+    if !frac_part.is_empty() && !all_digits(frac_part) { return .Unreadable }
+    if int_part.is_empty() && frac_part.is_empty() { return .Unreadable }
+    if frac_part.len() > 2 { return .Unreadable }
+    let whole = if int_part.is_empty() { 0 } else { parse_i64_safe(int_part) ?? -1 }
+    if whole < 0 { return .Unreadable }
+    let frac = if frac_part.is_empty() { 0 } else if frac_part.len() == 1 { parse_i64_safe("${frac_part}0") ?? -1 } else { parse_i64_safe(frac_part) ?? -1 }
+    if frac < 0 { return .Unreadable }
+    .Ok { cents: whole * 100 + frac }
+}
+
+pub fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// A calendar date (own type: `std.time.Date` fields are opaque).
+@derive(Copy, Eq, Show)
+pub struct D {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+pub fn is_leap(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap(year) { 29 } else { 28 },
+        _ => 30,
+    }
+}
+
+pub fn date_valid(year: i32, month: u8, day: u8) -> bool {
+    month >= 1 && month <= 12 && day >= 1 && day <= days_in_month(year, month)
+}
+
+pub fn parse_date(s: str) -> Option<D> {
+    let t = s.trim()
+    if t.len() != 10 || t.byte(4) != 45 || t.byte(7) != 45 { return .None }
+    let y = parse_i64_safe(t[0..4].clone()) ?? return .None
+    let m = parse_u64_safe(t[5..7].clone()) ?? return .None
+    let d = parse_u64_safe(t[8..10].clone()) ?? return .None
+    if !date_valid(y.to_i32(), m.to_u8(), d.to_u8()) { return .None }
+    .Some(D { year: y.to_i32(), month: m.to_u8(), day: d.to_u8() })
+}
+
+/// Rails `datetime(6)` text ("2026-12-05 15:24:59.534565", or a `T`
+/// separator) to Unix seconds. Anything else is .None.
+pub fn parse_datetime(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.len() < 19 || t.byte(4) != 45 || t.byte(7) != 45 { return .None }
+    if t.byte(10) != 32 && t.byte(10) != 84 { return .None }
+    if t.byte(13) != 58 || t.byte(16) != 58 { return .None }
+    let y = parse_i64_safe(t[0..4].clone()) ?? return .None
+    let m = parse_u64_safe(t[5..7].clone()) ?? return .None
+    let d = parse_u64_safe(t[8..10].clone()) ?? return .None
+    let hh = parse_i64_safe(t[11..13].clone()) ?? return .None
+    let mm = parse_i64_safe(t[14..16].clone()) ?? return .None
+    let ss = parse_i64_safe(t[17..19].clone()) ?? return .None
+    if !date_valid(y.to_i32(), m.to_u8(), d.to_u8()) { return .None }
+    if hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59 { return .None }
+    .Some(days_from_civil(D { year: y.to_i32(), month: m.to_u8(), day: d.to_u8() }) * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
+pub fn fmt_date(d: D) -> str {
+    let year = d.year
+    let month = d.month
+    let day = d.day
+    let m = if month < 10 { "0$month" } else { "$month" }
+    let dd = if day < 10 { "0$day" } else { "$day" }
+    "$year-$m-$dd"
+}
+
+pub fn month_name(month: u8) -> str {
+    match month {
+        1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun",
+        7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec",
+    }
+}
+
+/// Rails `%b %-d, %Y`: "Dec 29, 2026".
+pub fn fmt_date_long(d: D) -> str {
+    let name = month_name(d.month)
+    let day = d.day
+    let year = d.year
+    "$name $day, $year"
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's algorithm).
+pub fn days_from_civil(d: D) -> i64 {
+    let y: i64 = if d.month <= 2 { d.year.to_i64() - 1 } else { d.year.to_i64() }
+    let era: i64 = if y >= 0 { y } else { y - 399 } / 400
+    let yoe: i64 = y - era * 400
+    let mp: i64 = if d.month > 2 { d.month.to_i64() - 3 } else { d.month.to_i64() + 9 }
+    let doy: i64 = (153 * mp + 2) / 5 + d.day.to_i64() - 1
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+pub fn civil_from_days(z: i64) -> D {
+    let zz = z + 719468
+    let era = if zz >= 0 { zz } else { zz - 146096 } / 146097
+    let doe = zz - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    D { year: (if m <= 2 { y + 1 } else { y }).to_i32(), month: m.to_u8(), day: d.to_u8() }
+}
+
+pub fn add_days(d: D, n: i64) -> D { civil_from_days(days_from_civil(d) + n) }
+
+pub fn diff_days(a: D, b: D) -> i64 { days_from_civil(a) - days_from_civil(b) }
+
+pub fn ago_text(when: i64, now: i64) -> str {
+    let secs = now - when
+    if secs < 60 { "just now" }
+    else if secs < 3600 { "${secs / 60} ${if secs / 60 == 1 { "minute" } else { "minutes" }} ago" }
+    else if secs < 86400 { "${secs / 3600} ${if secs / 3600 == 1 { "hour" } else { "hours" }} ago" }
+    else if secs < 86400 * 30 { "${secs / 86400} ${if secs / 86400 == 1 { "day" } else { "days" }} ago" }
+    else { fmt_date_long(civil_from_days(when / 86400)) }
+}
+
+pub fn today() -> D needs { std.sys.Clock } {
+    civil_from_days(std.time.wall_ns() / 86400000000000)
+}
+
+pub fn unix_now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1000000000 }
+
+/// Next occurrence of month/day on or after `from` (Feb 29 -> Mar 1 in common years).
+pub fn next_birthday(birthday: D, from: D) -> D {
+    let year = from.year
+    loop {
+        let cand = if birthday.month == 2 && birthday.day == 29 && !is_leap(year) {
+            D { year, month: 3, day: 1 }
+        } else {
+            D { year, month: birthday.month, day: birthday.day }
+        }
+        if days_from_civil(cand) >= days_from_civil(from) { return cand }
+        year += 1
+    }
+}
+
+pub fn days_to_birthday(birthday: D, from: D) -> i64 { diff_days(next_birthday(birthday, from), from) }
+
+pub fn has_scheme(s: str) -> bool {
+    if s.is_empty() || !std.text.is_ascii_alpha(s.byte(0)) { return false }
+    let i: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 58 { return true }
+        if !(std.text.is_ascii_alnum(b) || b == 43 || b == 45 || b == 46) { return false }
+        i += 1
+    }
+    false
+}
+
+/// Port of Wish link normalization: bare hosts get https://; scheme-ful links kept as typed.
+pub fn normalize_link2(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    if has_scheme(t) { .Some(t) } else { .Some("https://${strip_leading_slashes(t)}") }
+}
+
+pub fn strip_leading_slashes(s: str) -> str {
+    let i: u64 = 0
+    while i + 1 < s.len() && s.byte(i) == 47 && s.byte(i + 1) == 47 { i += 2 }
+    s[i..s.len()].clone()
+}
+
+pub fn scheme_of(link: str) -> str {
+    let parts = link.split(":")
+    if parts.len() < 2 { return "" }
+    parts[0].clone()
+}
+
+/// Host after scheme://, before /?#; nil if none.
+pub fn host_of(link: str) -> Option<str> {
+    let rest = if has_scheme(link) {
+        let idx = link.find("://") ?? return .None
+        link[idx + 3..link.len()].clone()
+    } else {
+        link
+    }
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47 || b == 63 || b == 35 || b == 64 { end = i; break }
+    }
+    let hostport = rest[0..end].clone()
+    let colon = hostport.find(":") ?? hostport.len()
+    let h = hostport[0..colon].clone()
+    if h.is_empty() { .None } else { .Some(h) }
+}
+
+pub fn link_host_of(url: str) -> str {
+    match host_of(url) {
+        .Some(h) => if h.starts_with("www.") { h[4..h.len()].clone() } else { h },
+        .None => url,
+    }
+}
+
+/// Port of `Wish::WEB_HOST`: dotted labels + TLD of 2+ letters or xn--…
+pub fn valid_web_host(host: str) -> bool {
+    let lower = to_lower_ascii(host)
+    let parts = lower.split(".")
+    if parts.len() < 2 { return false }
+    for i in 0..parts.len() - 1 {
+        let label = parts[i]
+        if label.is_empty() { return false }
+        if !std.text.is_ascii_alnum(label.byte(0)) || !std.text.is_ascii_alnum(label.byte(label.len() - 1)) { return false }
+        for c in label.chars() {
+            if !(std.text.is_alphanumeric(c) || c == '-') { return false }
+        }
+    }
+    let tld = parts[parts.len() - 1]
+    if tld.starts_with("xn--") {
+        tld.len() > 4
+    } else {
+        tld.len() >= 2 && all_letters(tld)
+    }
+}
+
+pub fn all_letters(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        if !std.text.is_alphabetic(c) { return false }
+    }
+    true
+}
+
+/// Returns an error message, or .None when the link is acceptable (blank ok).
+pub fn link_error(link: Option<str>) -> Option<str> {
+    let .Some(l) = link else { return .None }
+    if l.len() > 2000 { return .Some("is too long (maximum is 2000 characters)") }
+    let scheme = scheme_of(l)
+    if scheme != "http" && scheme != "https" {
+        return .Some("must start with http:// or https://")
+    }
+    match host_of(l) {
+        .None => .Some("must start with http:// or https://"),
+        .Some(h) => if valid_web_host(h) { .None } else { .Some("doesn't look like a web address, like amazon.com/kite") },
+    }
+}
+
+pub fn hex_encode(data: [u8]) -> str { std.enc.hex_str(data) }
+
+pub fn hex_value(c: u32) -> Option<u8> {
+    if c >= 48 && c <= 57 { .Some((c - 48).to_u8()) }
+    else if c >= 97 && c <= 102 { .Some((c - 87).to_u8()) }
+    else if c >= 65 && c <= 70 { .Some((c - 55).to_u8()) }
+    else { .None }
+}
+
+pub fn hex_decode(s: str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 { return .None }
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < s.len() {
+        let hi = hex_value(s.byte(i).to_u32()) ?? return .None
+        let lo = hex_value(s.byte(i + 1).to_u32()) ?? return .None
+        out.push(hi * 16 + lo)
+        i += 2
+    }
+    .Some(out)
+}
+
+pub fn sha256_hex(data: [u8]) -> str { hex_encode(std.crypto.sha256(data)) }
+
+pub fn sha256_hex_str(s: str) -> str { let b: [u8] = s; hex_encode(std.crypto.sha256(b)) }
+
+pub const B64URL_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+pub fn b64url_encode(data: [u8]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < data.len() {
+        let b0 = data[i]
+        let b1 = if i + 1 < data.len() { data[i + 1] } else { 0 }
+        let b2 = if i + 2 < data.len() { data[i + 2] } else { 0 }
+        out.push_char(char_of_byte(B64URL_ALPHABET.byte((b0 >> 2).to_u64())))
+        out.push_char(char_of_byte(B64URL_ALPHABET.byte((((b0 & 3) << 4) | (b1 >> 4)).to_u64())))
+        if i + 1 < data.len() {
+            out.push_char(char_of_byte(B64URL_ALPHABET.byte((((b1 & 15) << 2) | (b2 >> 6)).to_u64())))
+        }
+        if i + 2 < data.len() {
+            out.push_char(char_of_byte(B64URL_ALPHABET.byte((b2 & 63).to_u64())))
+        }
+        i += 3
+    }
+    out
+}
+
+pub fn b64url_value(c: u32) -> Option<u8> {
+    if c >= 65 && c <= 90 { .Some((c - 65).to_u8()) }
+    else if c >= 97 && c <= 122 { .Some((c - 71).to_u8()) }
+    else if c >= 48 && c <= 57 { .Some((c + 4).to_u8()) }
+    else if c == 45 { .Some(62) }
+    else if c == 95 { .Some(63) }
+    else { .None }
+}
+
+pub fn b64url_decode(s: str) -> Option<Vec<u8>> {
+    let out = Vec.new<u8>()
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 61 { break }
+        let v = b64url_value(b.to_u32()) ?? return .None
+        acc = (acc << 6) | v.to_u32()
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 255).to_u8())
+            acc &= (1u32 << bits) - 1
+        }
+    }
+    .Some(out)
+}
+
+pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    std.sys.Random.bytes(n)?
+}
+
+pub fn random_token(nbytes: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    b64url_encode(random_bytes(nbytes)?)
+}
+
+pub fn hash_token(raw: str) -> str { sha256_hex_str(raw) }
+
+pub fn base64_encode_std(data: [u8]) -> str { std.enc.base64_str(data, std.enc.Base64.Standard) }
+
+pub fn base64_decode_std(s: str) -> Option<Vec<u8>> {
+    let b: [u8] = s
+    try { .Some(std.enc.base64_decode_vec(b, std.enc.Base64.Standard)?) } catch { _ => .None }
+}
+
+pub fn str_bytes(s: str) -> [u8] { let b: [u8] = s; b }
+
+pub fn url_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: [u8] = s
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 43 {
+            out.push_byte(32)
+            i += 1
+        } else if b == 37 && i + 2 < bytes.len() {
+            let hi = hex_value(bytes[i + 1].to_u32())
+            let lo = hex_value(bytes[i + 2].to_u32())
+            match (hi, lo) {
+                (.Some(h), .Some(l)) => { out.push_byte(h * 16 + l); i += 3 },
+                _ => { out.push_byte(b); i += 1 },
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.bytes.to_str(out.view_of()) ?? s
+}
+
+pub fn url_encode(s: str) -> str {
+    let out = ""
+    let bytes: [u8] = s
+    for b in bytes {
+        if std.text.is_ascii_alnum(b) || b == 45 || b == 95 || b == 46 || b == 126 {
+            out.push_char(char_of_byte(b))
+        } else if b == 32 {
+            out.push_char(char_of_byte(43))
+        } else {
+            out.push("%${hex_encode([b])}")
+        }
+    }
+    out
+}
+
+pub fn form_get(pairs: [(str, str)], key: str) -> Option<str> {
+    for (k, v) in pairs {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+pub fn form_get_or(pairs: [(str, str)], key: str, dflt: str) -> str {
+    form_get(pairs, key) ?? dflt
+}
+
+pub fn form_get_i64(pairs: [(str, str)], key: str) -> Option<i64> {
+    match form_get(pairs, key) {
+        .Some(v) => parse_i64_safe(v),
+        .None => .None,
+    }
+}
+
+/// Argon2id password hash, stored as `argon2id$mem$iter$par$outlen$salt_b64$hash_b64`.
+pub fn hash_password(password: str) -> str needs { std.sys.Random } fails { std.os.Errno, std.crypto.Argon2Error } {
+    let salt = random_bytes(16)?
+    let hash = std.crypto.argon2id(str_bytes(password), salt, 19456, 2, 1, 32)?
+    let out = "argon2id$19456$2$1$32$"
+    out.push(b64url_encode(salt))
+    out.push("$")
+    out.push(b64url_encode(hash))
+    out
+}
+
+pub fn verify_password(password: str, stored: str) -> bool {
+    let parts = stored.split("$")
+    if parts.len() != 7 || parts[0] != "argon2id" { return false }
+    let mem = parse_u64_safe(parts[1]) ?? return false
+    let iter = parse_u64_safe(parts[2]) ?? return false
+    let par = parse_u64_safe(parts[3]) ?? return false
+    let outlen = parse_u64_safe(parts[4]) ?? return false
+    let salt = b64url_decode(parts[5]) ?? return false
+    let expected = b64url_decode(parts[6]) ?? return false
+    let got: Vec<u8> = try {
+        std.crypto.argon2id(str_bytes(password), salt, mem.to_u32(), iter.to_u32(), par.to_u32(), outlen)?
+    } catch { _ => return false }
+    if got.len() != expected.len() { return false }
+    std.crypto.ct_eq(got.view_of(), expected.view_of())
+}
+
+pub fn password_set(stored: str) -> bool { !stored.trim().is_empty() }
+
+/// TOTP (RFC 6238, HMAC-SHA1, 6 digits, 30s, ±1 step) — port of `HearthAuth::Totp`.
+pub fn totp_code(secret: [u8], unix_secs: i64) -> str {
+    let counter = unix_secs / 30
+    let msg = Vec.with_capacity(8)
+    let shift: i64 = 56
+    while shift >= 0 {
+        msg.push(((counter >> shift) & 255).to_u8())
+        shift -= 8
+    }
+    let digest = std.crypto.hmac_sha1(secret, msg.view_of())
+    let offset = digest[19] & 15
+    let binary = (((digest[offset].to_u32() & 127) << 24) | (digest[offset + 1].to_u32() << 16) | (digest[offset + 2].to_u32() << 8) | digest[offset + 3].to_u32()) % 1000000
+    let s = "$binary"
+    if s.len() == 5 { "0$s" } else if s.len() == 4 { "00$s" } else if s.len() == 3 { "000$s" } else if s.len() == 2 { "0000$s" } else if s.len() == 1 { "00000$s" } else { s }
+}
+
+pub fn totp_valid(secret: [u8], code: str, unix_secs: i64) -> Option<i64> {
+    let clean = squish(code)
+    if clean.len() != 6 || !all_digits(clean) { return .None }
+    for delta in [-1i64, 0, 1] {
+        if totp_code(secret, unix_secs + delta * 30) == clean { return .Some(unix_secs / 30 + delta) }
+    }
+    .None
+}
+
+pub fn base32_encode(data: [u8]) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let out = ""
+    let bits: u32 = 0
+    let acc: u32 = 0
+    for b in data {
+        acc = (acc << 8) | b.to_u32()
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            out.push_char(char_of_byte(alphabet.byte(((acc >> bits) & 31).to_u64())))
+        }
+    }
+    if bits > 0 {
+        out.push_char(char_of_byte(alphabet.byte(((acc << (5 - bits)) & 31).to_u64())))
+    }
+    out
+}
+
+pub fn base32_decode(s: str) -> Option<Vec<u8>> {
+    let out = Vec.new<u8>()
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 61 || b == 32 || b == 45 { continue }
+        let v: u32 = if b >= 65 && b <= 90 { b.to_u32() - 65 } else if b >= 50 && b <= 55 { b.to_u32() - 24 } else { return .None }
+        acc = (acc << 5) | v
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 255).to_u8())
+            acc &= (1u32 << bits) - 1
+        }
+    }
+    .Some(out)
+}
+
+pub struct Part {
+    name: str,
+    filename: Option<str>,
+    content_type: str,
+    data: Vec<u8>,
+}
+
+pub fn parse_multipart(body: [u8], boundary: str) -> Vec<Part> {
+    let delim = "--$boundary"
+    let out = Vec.new<Part>()
+    let pos: u64 = 0
+    loop {
+        let delim_b: [u8] = delim
+    let idx = find_subslice(body, pos, delim_b) ?? break
+        let start = idx + delim.len()
+        if start + 1 < body.len() && body[start] == 45 && body[start + 1] == 45 { break }
+        if start + 1 < body.len() && body[start] == 13 && body[start + 1] == 10 { start += 2 }
+        let hdr_end = find_subslice(body, start, [13, 10, 13, 10]) ?? break
+        let headers = std.bytes.to_str(body[start..hdr_end]) ?? ""
+        let name = ""
+        let filename: Option<str> = .None
+        let ctype = "application/octet-stream"
+        for line in headers.split("\r\n") {
+            if line.starts_with("Content-Disposition:") {
+                name = disposition_param(line, "name")
+                filename = disposition_param_opt(line, "filename")
+            } else if line.starts_with("Content-Type:") {
+                ctype = line["Content-Type:".len()..line.len()].clone().trim()
+            }
+        }
+        let data_start = hdr_end + 4
+        let next = find_subslice(body, data_start, delim_b) ?? break
+        let data_end = next
+        if data_end >= 2 && body[data_end - 2] == 13 && body[data_end - 1] == 10 { data_end -= 2 }
+        let data = Vec.with_capacity(data_end - data_start)
+        for i in data_start..data_end { data.push(body[i]) }
+        out.push(Part { name, filename, content_type: ctype, data })
+        pos = next
+    }
+    out
+}
+
+pub fn find_subslice(hay: [u8], from: u64, needle: [u8]) -> Option<u64> {
+    if needle.is_empty() || hay.len() < needle.len() { return .None }
+    let i = from
+    while i + needle.len() <= hay.len() {
+        let ok = true
+        for j in 0..needle.len() {
+            if hay[i + j] != needle[j] { ok = false; break }
+        }
+        if ok { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn disposition_param(header: str, key: str) -> str {
+    disposition_param_opt(header, key) ?? ""
+}
+
+pub fn disposition_param_opt(header: str, key: str) -> Option<str> {
+    let needle = "$key=\""
+    let idx = header.find(needle) ?? return .None
+    let start = idx + needle.len()
+    let end = header.find_from("\"", start) ?? return .None
+    .Some(header[start..end].clone())
+}
+
+/// Naive JSON string-field extraction: first `"key": "value"` with \\ escapes decoded.
+pub fn json_get_string(json: str, key: str) -> Option<str> {
+    let needle = "\"$key\""
+    let idx = json.find(needle) ?? return .None
+    let i = idx + needle.len()
+    while i < json.len() && (json.byte(i) == 32 || json.byte(i) == 9 || json.byte(i) == 10 || json.byte(i) == 13) { i += 1 }
+    if i >= json.len() || json.byte(i) != 58 { return .None }
+    i += 1
+    while i < json.len() && (json.byte(i) == 32 || json.byte(i) == 9 || json.byte(i) == 10 || json.byte(i) == 13) { i += 1 }
+    if i >= json.len() || json.byte(i) != 34 { return .None }
+    i += 1
+    let out = ""
+    while i < json.len() {
+        let b = json.byte(i)
+        if b == 34 { return .Some(out) }
+        if b == 92 && i + 1 < json.len() {
+            let n = json.byte(i + 1)
+            if n == 110 { out.push_char('\n'); i += 2 }
+            else if n == 116 { out.push_char('\t'); i += 2 }
+            else if n == 114 { out.push_char('\r'); i += 2 }
+            else if n == 117 && i + 5 < json.len() {
+                let hex = json[i + 2..i + 6].clone()
+                let code = parse_i64_safe("0x$hex") ?? return .None
+                out.push_char(std.text.Char.check(code.to_u32()) ?? '?')
+                i += 6
+            }
+            else { out.push_char(char_of_byte(n)); i += 2 }
+            continue
+        }
+        out.push_char(char_of_byte(b))
+        i += 1
+    }
+    .None
+}
+
+pub fn json_get_bool(json: str, key: str) -> Option<bool> {
+    let needle = "\"$key\""
+    let idx = json.find(needle) ?? return .None
+    let rest = json[idx + needle.len()..json.len()].clone()
+    if rest.contains("true") { .Some(true) } else if rest.contains("false") { .Some(false) } else { .None }
+}
+
+pub fn json_get_u64(json: str, key: str) -> Option<u64> {
+    let needle = "\"$key\""
+    let idx = json.find(needle) ?? return .None
+    let i = idx + needle.len()
+    while i < json.len() && (json.byte(i) == 32 || json.byte(i) == 9 || json.byte(i) == 10 || json.byte(i) == 13 || json.byte(i) == 58) { i += 1 }
+    let start = i
+    while i < json.len() && std.text.is_ascii_digit(json.byte(i)) { i += 1 }
+    if start == i { return .None }
+    parse_u64_safe(json[start..i].clone())
+}

@@ -1,0 +1,323 @@
+namespace blood_wishlist
+
+// Purchases, gifts, tracking, list counts.
+
+fn all_ascii_digits(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() { if !std.text.is_ascii_digit(b[i]) { return false } }
+    true
+}
+
+fn all_ascii_digits_range(s: str, from: u64, to: u64) -> bool {
+    let b: [u8] = s
+    for i in from..to { if !std.text.is_ascii_digit(b[i]) { return false } }
+    true
+}
+
+fn all_ascii_alnum_range(s: str, from: u64) -> bool {
+    let b: [u8] = s
+    for i in from..b.len() { if !std.text.is_ascii_alnum(b[i]) { return false } }
+    true
+}
+
+// ---------- tracking (port of Tracking) ----------
+
+pub struct TrackingInfo {
+    pub text: str,
+    pub url: Option<str>,
+    pub label: str,
+    pub problem: Option<str>,
+}
+
+fn tracking_linkish(s: str) -> bool {
+    if has_scheme(s) { return true }
+    let first = s.split("/")[0]
+    let parts = first.split(".")
+    parts.len() >= 2 && parts[parts.len() - 1].len() >= 2 && all_letters(parts[parts.len() - 1])
+}
+
+pub fn tracking_normalize(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    if tracking_linkish(t) {
+        if has_scheme(t) { .Some(t.clone()) } else { .Some("https://${strip_leading_slashes(t)}") }
+    } else {
+        let out = ""
+        for c in t.chars() {
+            if c != ' ' && c != '-' && c != '\t' { out.push_char(c) }
+        }
+        .Some(std.text.ascii_upper_str(out))
+    }
+}
+
+pub fn tracking_info(raw: Option<str>) -> Option<TrackingInfo> {
+    let text = raw ?? return .None
+    if text.len() > 2000 { return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("is too long") }) }
+    if has_scheme(text) {
+        let scheme = scheme_of(text)
+        if scheme != "http" && scheme != "https" {
+            return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("link must start with http:// or https://") })
+        }
+        if host_of(text) is .Some(h) {
+            if !valid_web_host(h) {
+                return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("link doesn't look like a web address") })
+            }
+        } else {
+            return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("isn't a link we can open") })
+        }
+        let label = match host_of(text) { .Some(h) => if h.starts_with("www.") { h[4..].clone() } else { h.clone() }, .None => text.clone() }
+        return .Some(TrackingInfo { text: text.clone(), url: .Some(text.clone()), label, problem: .None })
+    }
+    if text.len() > 60 {
+        return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("number is too long (paste a link instead?)") })
+    }
+    if text.starts_with("1Z") && text.len() == 18 && all_ascii_alnum_range(text, 2) {
+        return .Some(TrackingInfo { text: text.clone(), url: .Some("https://www.ups.com/track?tracknum=${url_encode(text)}"), label: "UPS ${text}", problem: .None })
+    }
+    if (text.starts_with("9") && text.len() >= 21 && text.len() <= 26 && all_ascii_digits(text)) || (text.len() == 13 && all_ascii_digits(text) || text.len() == 16 && all_ascii_digits(text)) {
+        let is_usps = text.starts_with("9") && text.len() >= 21 && text.len() <= 26 && all_ascii_digits(text)
+        let is_fedex = (text.len() == 12 || text.len() == 15) && all_ascii_digits(text)
+        if is_usps { return .Some(TrackingInfo { text: text.clone(), url: .Some("https://tools.usps.com/go/TrackConfirmAction?tLabels=${url_encode(text)}"), label: "USPS ${text}", problem: .None }) }
+        if is_fedex { return .Some(TrackingInfo { text: text.clone(), url: .Some("https://www.fedex.com/fedextrack/?trknbr=${url_encode(text)}"), label: "FedEx ${text}", problem: .None }) }
+    }
+    if text.len() == 13 && all_ascii_digits_range(text, 2, 11) && text.ends_with("US") {
+        return .Some(TrackingInfo { text: text.clone(), url: .Some("https://tools.usps.com/go/TrackConfirmAction?tLabels=${url_encode(text)}"), label: "USPS ${text}", problem: .None })
+    }
+    .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .None })
+}
+
+// ---------- purchases ----------
+
+pub struct Purchase {
+    pub id: i64,
+    pub wish_id: i64,
+    pub user_id: Option<i64>,
+    pub quantity: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub seen_name: Option<str>,
+    pub seen_price_cents: Option<i64>,
+    pub seen_link: Option<str>,
+    pub seen_quantity: Option<i64>,
+    pub recorded_by_id: Option<i64>,
+    pub buyer_name: Option<str>,
+    pub progress: i64,
+    pub tracking: Option<str>,
+    pub paid_cents: Option<i64>,
+    pub birthday_on: Option<D>,
+}
+
+fn purchase_from_row(row: [bsqlite.OwnedVal]) -> Purchase {
+    Purchase {
+        id: v_int(row, 0), wish_id: v_int(row, 1), user_id: v_opt_int(row, 2),
+        quantity: v_int(row, 3), created_at: v_int(row, 4), updated_at: v_int(row, 5),
+        seen_name: v_opt_text(row, 6), seen_price_cents: v_opt_int(row, 7),
+        seen_link: v_opt_text(row, 8), seen_quantity: v_opt_int(row, 9),
+        recorded_by_id: v_opt_int(row, 10), buyer_name: v_opt_text(row, 11),
+        progress: v_int(row, 12), tracking: v_opt_text(row, 13),
+        paid_cents: v_opt_int(row, 14), birthday_on: parse_opt_date(v_opt_text(row, 15)),
+    }
+}
+
+const PURCHASE_COLS: str = "id, wish_id, user_id, quantity, created_at, updated_at, seen_name, seen_price_cents, seen_link, seen_quantity, recorded_by_id, buyer_name, progress, tracking, paid_cents, birthday_on"
+
+pub fn purchase_progresses() -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push("in_cart"); v.push("ordered"); v.push("arrived"); v.push("wrapped")
+    v
+}
+
+pub fn progress_name(code: i64) -> str {
+    match code { 0 => "in_cart", 1 => "ordered", 2 => "arrived", 3 => "wrapped", _ => "in_cart" }
+}
+
+pub fn progress_code(name: str) -> i64 {
+    match name { "ordered" => 1, "arrived" => 2, "wrapped" => 3, _ => 0 }
+}
+
+pub fn purchases_for_wish(mut db: bsqlite.Database, wish_id: i64) -> Vec<Purchase> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PURCHASE_COLS} FROM purchases WHERE wish_id = ?1 ORDER BY created_at, id", [p_int(wish_id)])? } catch { _ => return Vec.new<Purchase>() }
+    let out = Vec.new<Purchase>()
+    for row in rows { out.push(purchase_from_row(row)) }
+    out
+}
+
+pub fn find_purchase_by_user(mut db: bsqlite.Database, wish_id: i64, user_id: i64) -> Option<Purchase> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PURCHASE_COLS} FROM purchases WHERE wish_id = ?1 AND user_id = ?2", [p_int(wish_id), p_int(user_id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(purchase_from_row(rows[0])) }
+}
+
+pub fn find_purchase_by_id(mut db: bsqlite.Database, id: i64) -> Option<Purchase> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PURCHASE_COLS} FROM purchases WHERE id = ?1", [p_int(id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(purchase_from_row(rows[0])) }
+}
+
+pub fn user_purchases(mut db: bsqlite.Database, user_id: i64) -> Vec<Purchase> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PURCHASE_COLS} FROM purchases WHERE user_id = ?1 ORDER BY created_at, id", [p_int(user_id)])? } catch { _ => return Vec.new<Purchase>() }
+    let out = Vec.new<Purchase>()
+    for row in rows { out.push(purchase_from_row(row)) }
+    out
+}
+
+pub fn purchase_buyer_display_name(mut db: bsqlite.Database, p: Purchase) -> str needs { std.sys.Fs } {
+    if p.user_id is .Some(uid) {
+        if find_user(mut db, uid) is .Some(u) { return u.display_name.clone() }
+    }
+    match p.buyer_name { .Some(n) => n.clone(), .None => "" }
+}
+
+pub fn purchase_cost_cents(mut db: bsqlite.Database, p: Purchase) -> i64 needs { std.sys.Fs } {
+    let unit = match p.paid_cents { .Some(v) => v, .None => match find_wish(mut db, p.wish_id) { .Some(w) => w.price_cents, .None => 0 } }
+    unit * p.quantity
+}
+
+pub fn purchase_seen_details(p: Purchase) -> bool { p.seen_name.is_some() }
+
+pub fn purchase_wish_changed_since(p: Purchase, w: Wish) -> bool {
+    if purchase_seen_details(p) { return !purchase_wish_changes(p, w).is_empty() }
+    if w.changed_at is .Some(c) { c > p.updated_at } else { false }
+}
+
+pub struct WishChange {
+    pub field: str,
+    pub was: str,
+    pub now: str,
+}
+
+pub fn purchase_wish_changes(p: Purchase, w: Wish) -> Vec<WishChange> {
+    let out = Vec.new<WishChange>()
+    if !purchase_seen_details(p) { return out }
+    let seen_name = match p.seen_name { .Some(s) => s.clone(), .None => "" }
+    let seen_price = match p.seen_price_cents { .Some(n) => n, .None => 0 }
+    let seen_link = match p.seen_link { .Some(s) => s.clone(), .None => "" }
+    let seen_qty = match p.seen_quantity { .Some(n) => n, .None => 0 }
+    let cur_link = match w.link { .Some(s) => s.clone(), .None => "" }
+    if p.seen_name != .Some(w.name.clone()) {
+        out.push(WishChange { field: "name", was: seen_name, now: w.name.clone() })
+    }
+    if p.seen_price_cents != .Some(w.price_cents) {
+        out.push(WishChange { field: "price_cents", was: money(seen_price), now: money(w.price_cents) })
+    }
+    if p.seen_link != w.link {
+        out.push(WishChange { field: "link", was: seen_link, now: cur_link })
+    }
+    if p.seen_quantity != .Some(w.quantity) {
+        out.push(WishChange { field: "quantity", was: "${seen_qty}", now: "${w.quantity}" })
+    }
+    out
+}
+
+pub fn purchase_occasion_and_due(mut db: bsqlite.Database, p: Purchase) -> Option<(D, D)> {
+    let bought_on = civil_from_days(p.created_at / 86400)
+    let christmas = D { year: bought_on.year, month: 12, day: 25 }
+    let best: Option<(D, D)> = .None
+    if days_from_civil(bought_on) >= days_from_civil(D { year: bought_on.year, month: 11, day: 1 }) && days_from_civil(bought_on) <= days_from_civil(christmas) {
+        best = .Some((christmas, D { year: christmas.year + 1, month: 1, day: 31 }))
+    }
+    if p.birthday_on is .Some(b) {
+        if diff_days(b, bought_on) <= 60 && diff_days(b, bought_on) >= -100000 {
+            let due = add_days(b, 30)
+            match best {
+                .Some((_, bd)) if days_from_civil(bd) >= days_from_civil(due) => (),
+                _ => best = .Some((b, due)),
+            }
+        }
+    }
+    best
+}
+
+pub fn purchase_occasion(mut db: bsqlite.Database, p: Purchase) -> Option<D> needs { std.sys.Fs } {
+    match purchase_occasion_and_due(mut db, p) {
+        .Some((d, _)) => .Some(d),
+        .None => .None,
+    }
+}
+
+pub fn purchase_gives_itself_on(mut db: bsqlite.Database, p: Purchase) -> Option<D> needs { std.sys.Fs } {
+    match purchase_occasion_and_due(mut db, p) {
+        .Some((_, due)) => if p.progress == 0 && p.user_id.is_some() { .None } else { .Some(due) },
+        .None => .None,
+    }
+}
+
+pub fn purchase_used_up(mut db: bsqlite.Database, p: Purchase, count: i64) needs { std.sys.Fs } {
+    if count >= p.quantity {
+        exec_ignore(mut db, "DELETE FROM purchases WHERE id = ?1", [p_int(p.id)])
+    } else {
+        exec_ignore(mut db, "UPDATE purchases SET quantity = ?1 WHERE id = ?2", [p_int(p.quantity - count), p_int(p.id)])
+    }
+}
+
+pub fn update_purchase_progress(mut db: bsqlite.Database, p: Purchase, progress: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE purchases SET progress = ?1 WHERE id = ?2", [p_int(progress), p_int(p.id)])
+}
+
+pub fn update_purchase_tracking(mut db: bsqlite.Database, p: Purchase, tracking: Option<str>, progress: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE purchases SET tracking = ?1, progress = ?2 WHERE id = ?3", [p_opt_text(tracking), p_int(progress), p_int(p.id)])
+}
+
+pub fn update_purchase_paid(mut db: bsqlite.Database, p: Purchase, paid: Option<i64>) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE purchases SET paid_cents = ?1 WHERE id = ?2", [p_opt_int(paid), p_int(p.id)])
+}
+
+// ---------- wish status (never for the wish's owner) ----------
+
+pub struct WishStatus {
+    pub wish: Wish,
+    pub viewer: User,
+    pub purchases: Vec<Purchase>,
+}
+
+pub fn wish_status(mut db: bsqlite.Database, wish: Wish, viewer: User) -> WishStatus needs { std.sys.Fs } {
+    WishStatus { wish: wish.clone(), viewer: viewer.clone(), purchases: purchases_for_wish(mut db, wish.id) }
+}
+
+pub fn status_bought(st: WishStatus) -> i64 {
+    let total: i64 = 0
+    for p in st.purchases { total += p.quantity }
+    total
+}
+
+pub fn status_remaining(st: WishStatus) -> i64 {
+    let r = st.wish.quantity - status_bought(st)
+    if r < 0 { 0 } else { r }
+}
+
+pub fn status_all_bought(st: WishStatus) -> bool { status_remaining(st) == 0 }
+
+pub fn status_mine(st: WishStatus) -> Option<Purchase> {
+    for p in st.purchases {
+        if p.user_id == .Some(st.viewer.id) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn status_marked_by(st: WishStatus, viewer_id: i64) -> Vec<Purchase> {
+    let out = Vec.new<Purchase>()
+    for p in st.purchases {
+        if p.recorded_by_id == .Some(viewer_id) && p.user_id != .Some(viewer_id) { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn status_buyer_names(mut db: bsqlite.Database, st: WishStatus) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for p in st.purchases {
+        if p.user_id == .Some(st.viewer.id) { out.push("you") } else { out.push(purchase_buyer_display_name(mut db, p)) }
+    }
+    out
+}
+
+// ---------- list counts (for shoppers; viewer never included) ----------
+
+pub struct ListCount {
+    pub wishes: i64,
+    pub open: i64,
+}
+
+pub fn space_list_counts(mut db: bsqlite.Database, space_id: i64, viewer: User) -> Vec<(i64, ListCount)> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT users.id, COUNT(wishes.id), COALESCE(SUM(CASE WHEN wishes.removed_at IS NULL AND wishes.quantity > COALESCE((SELECT SUM(purchases.quantity) FROM purchases WHERE purchases.wish_id = wishes.id), 0) THEN 1 ELSE 0 END), 0) FROM users LEFT JOIN wishes ON wishes.user_id = users.id AND wishes.removed_at IS NULL WHERE users.space_id = ?1 AND users.id != ?2 GROUP BY users.id ORDER BY users.display_name", [p_int(space_id), p_int(viewer.id)])? } catch { _ => return Vec.new<(i64, ListCount)>() }
+    let out = Vec.new<(i64, ListCount)>()
+    for row in rows { out.push((v_int(row, 0), ListCount { wishes: v_int(row, 1), open: v_int(row, 2) })) }
+    out
+}

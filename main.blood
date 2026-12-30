@@ -1,0 +1,59 @@
+namespace blood_wishlist
+
+// Entry point: migrate, seed demo data on an empty development
+// database, then serve on PORT (default 4200).
+
+fn seed_if_empty(mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    if user_count(mut db) > 0 { return }
+    match std.sys.Env.var("BLOOD_ENV") {
+        .Some(v) if v == "production" => return,
+        _ => (),
+    }
+    let now = unix_now()
+    let password = try { hash_password("wishlists-dev-123")? } catch { _ => return }
+    let smiths = create_space(mut db, "The Smiths", now) ?? return
+    let dana_id = create_user(mut db, smiths, "dana@example.test", password.clone(), "Dana", "#ec4899", true, true, now) ?? return
+    let jim_id = create_user(mut db, smiths, "jim@example.test", password.clone(), "Jim", "#0ea5e9", false, false, now) ?? return
+    let sarah_id = create_user(mut db, smiths, "sarah@example.test", password.clone(), "Sarah", "#22c55e", false, false, now) ?? return
+    if find_user(mut db, jim_id) is .Some(jim) {
+        let b = add_days(today(), 12)
+        let birthday: Option<D> = .Some(D { year: b.year - 40, month: b.month, day: b.day })
+        let _ = update_user_profile(mut db, jim, jim.display_name, jim.color, birthday, now)
+    }
+    let dana = find_user(mut db, dana_id) ?? return
+    let jim = find_user(mut db, jim_id) ?? return
+    let sarah = find_user(mut db, sarah_id) ?? return
+    let socks = create_wish(mut db, jim.clone(), validate_wish("Wool hiking socks", "18", "", .Some("3")), now) ?? return
+    let feeder = create_wish(mut db, jim.clone(), validate_wish("Bird feeder", "45", "https://shop.example.org/feeder", .None), now) ?? return
+    let headphones = create_wish(mut db, dana.clone(), validate_wish("Noise-cancelling headphones", "249", "https://www.example.com/headphones", .None), now) ?? return
+    let _ = create_wish(mut db, jim.clone(), validate_wish("Cast iron skillet, 12 inch", "39.99", "https://www.example.com/skillet", .None), now)
+    let _ = create_wish(mut db, jim.clone(), validate_wish("Mystery novel by his favourite author", "16.50", "", .None), now)
+    let _ = create_wish(mut db, sarah.clone(), validate_wish("Pottery class voucher", "120", "", .None), now)
+    if find_wish(mut db, socks) is .Some(w) { let _ = buy_wish(mut db, sarah.clone(), w, .Some(sarah.clone()), .None, 1, now) }
+    if find_wish(mut db, feeder) is .Some(w) { let _ = buy_wish(mut db, sarah.clone(), w, .Some(sarah.clone()), .None, 1, now) }
+    if find_wish(mut db, headphones) is .Some(w) { let _ = buy_wish(mut db, jim.clone(), w, .Some(jim.clone()), .None, 1, now) }
+    let garcias = create_space(mut db, "The Garcias", now) ?? return
+    let _ = create_user(mut db, garcias, "olivia@example.test", password, "Olivia", "#f97316", true, false, now)
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    try { let _ = std.sys.Fs.make_dir_all("storage")? } catch { _ => () }
+    let dbp = db_path()
+    let db = try { open_db(dbp)? } catch { _ => return }
+    try { let _ = migrate(mut db)? } catch { _ => () }
+    seed_if_empty(mut db)
+    if setup_pending(mut db) && setup_code_required() {
+        std.sys.Stdio.eprintln("\n================================================================\n  Wishlists is ready to set up.\n  Open /setup in your browser and enter this setup code:\n\n      ${setup_code(secret_key_base("storage/secret_key_base"))}\n\n================================================================\n")
+    }
+    close_db(move db)
+    let port: u16 = match std.sys.Env.var("PORT") {
+        .Some(v) => parse_u64_safe(v.trim()) ?? 4200,
+        .None => 4200,
+    }.to_u16()
+    provide { WishlistApp } {
+        http.serve_with(port, http.ServeOptions { tick_ms: .Some(60000) }, |_ms: u64| -> http.TickAction {
+            run_daily_jobs()
+            http.TickAction.Continue
+        })?
+    }
+}

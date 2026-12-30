@@ -1,0 +1,609 @@
+/*
+ * Wishlists: its own styles
+ * ------------------------------------------------------------------
+ * The tokens, the dark theme and the shared class vocabulary come from
+ * hearth.css in the hearth_ui gem (github.com/midnightslicer/hearth),
+ * which the layouts load before this file. A change every Hearth app
+ * should have goes there. This file holds only what's Wishlists' own,
+ * and the rules below where it differs from Hearth on purpose or hasn't
+ * caught up yet. Tokens only: no hard-coded colors outside :root.
+ */
+
+/* ---------- Where Wishlists differs from Hearth ----------
+ * Kept so nothing changed in the move to hearth_ui. Delete a rule to take
+ * Hearth's version.
+ */
+.table-actions { white-space: normal; }
+.account-page { max-width: none; }
+.danger-zone { margin-top: 0; padding: var(--card-pad); border-color: var(--border); }
+.danger-zone p { flex: 0 1 auto; }
+.danger-zone strong { color: inherit; }
+
+/* ---------- Palette & tokens ---------- */
+:root {
+  /* Christmas mode: falling snow (a grey-blue that shows on white), the
+     drift it piles into, and the ink of the icon pattern behind the page. */
+  --snow: #9fb4d0;
+  --snow-pile: #ffffff;
+  --snow-pile-edge: rgba(70, 100, 140, 0.35);
+  --xmas-pattern: rgba(22, 32, 44, 0.075);
+}
+
+/* ---------- Dark theme ---------- */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --snow: #eef3fb;
+    --snow-pile: #e9eff8;
+    --snow-pile-edge: rgba(0, 0, 0, 0.4);
+    --xmas-pattern: rgba(226, 232, 240, 0.06);
+  }
+}
+
+/* ---------- Reset-ish base ---------- */
+.nav-user form,
+.form-actions form,
+.wish-actions form,
+.header-actions form,
+.checklist-header form,
+.danger-zone form,
+.table-actions form { display: contents; }
+
+/* "Add your birthday" on Everyone jumps here: keep it, and its label, clear
+   of the sticky top bar. */
+#user_birthday { scroll-margin-top: 8rem; }
+
+/* ---------- Tables ---------- */
+/* The buttons wrap onto a second line instead of each staying on one line
+   and pushing the table wider than the page (People has three of them). */
+.table-actions .btn {
+  margin: 0.1875rem 0 0.1875rem 0.375rem;
+  white-space: nowrap;
+}
+
+/* ---------- Wishes ----------
+ * A wish card says what it is, what it costs and where to get it; on
+ * someone else's list it also says who's bought it, and the one action
+ * ("Bought", "Never mind") sits on the right. Bought ones fade back
+ * so what's still up for grabs stands out. */
+
+.wish-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+.wish-side { position: sticky; top: calc(56px + 1.5rem); display: grid; gap: 1rem; }
+@media (max-height: 820px) { .wish-side { position: static; } } /* too tall to keep in view */
+.share-list h2 { display: flex; align-items: center; gap: 0.5rem; }
+.share-list p { color: var(--text-muted); font-size: 0.9375rem; }
+.share-list .form-actions { flex-wrap: wrap; }
+.share-list .form-actions form { display: contents; }
+.share-list .copy-field input { flex-basis: 8rem; min-width: 0; }
+.wish-layout .empty-state { padding: 2rem 1.25rem; }
+
+.wish-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+.wish-list + .section-title { margin-top: 2rem; }
+.section-title + .wish-list { margin-top: 0.75rem; }
+
+.wish-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 1rem 1rem 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--medium) var(--ease-out), box-shadow var(--medium) ease, opacity var(--medium) ease;
+}
+@media (hover: hover) { .wish-card:hover { transform: translateY(-1px); box-shadow: var(--shadow); } }
+.wish-card::before {
+  content: "";
+  position: absolute;
+  inset: 0.875rem auto 0.875rem 0;
+  width: 4px;
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  background: var(--accent);
+  opacity: 0.55;
+}
+.wish-card.is-mine::before { background: var(--status-completed); opacity: 1; }
+.wish-card.is-bought { background: var(--surface-sunken); box-shadow: none; }
+.wish-card.is-bought::before { background: var(--border-strong); }
+.wish-card.is-bought .wish-name { color: var(--text-muted); }
+.wish-card.is-removed { border-style: dashed; }
+
+.wish-main { flex: 1; min-width: 0; display: grid; gap: 0.25rem; }
+.wish-name { margin: 0; font-size: 1rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.wish-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.875rem;
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+}
+.wish-price { font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+.wish-qty { font-weight: 600; }
+.wish-link { display: inline-flex; align-items: center; gap: 0.3125rem; min-width: 0; max-width: 100%; }
+.wish-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wish-link .icon { width: 0.9375rem; height: 0.9375rem; }
+.wish-link:hover .icon { transform: rotate(-20deg); }
+.wish-status { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.wish-status:empty { display: none; }
+.wish-status .status-chip { white-space: normal; }
+
+.wish-actions { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; justify-content: flex-end; }
+.buy-form { display: flex; align-items: center; gap: 0.375rem; }
+.qty-select { width: auto; min-height: 34px; padding: 0.25rem 1.75rem 0.25rem 0.625rem; font-size: 0.875rem; }
+/* "Bought": a popover asking who: you, someone else in the space, or a
+   typed name ("Nana"). Same box as the "what changed" popover. */
+.buy-popover {
+  width: min(22rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  text-align: left;
+  /* Not the card's: a card you can drag has a grab cursor and no selecting. */
+  cursor: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.buy-popover::backdrop { background: rgba(15, 23, 42, 0.25); }
+.buy-popover h3 { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.75rem; font-size: 1.0625rem; overflow-wrap: anywhere; }
+.buy-popover h3 .icon { flex: none; color: var(--accent); }
+.wish-actions .buy-popover form { display: block; }
+.buy-popover .buyer-field { margin: 0 0 0.75rem; }
+.buy-popover .buyer-field[hidden] { display: none; }
+.buy-popover .buyer-field select { width: 100%; }
+.buy-quantity { align-items: center; }
+.buy-popover-hint { margin: 0 0 0.75rem; font-size: 0.8125rem; color: var(--text-muted); }
+.buy-popover .form-actions { justify-content: flex-end; margin: 0; }
+/* No popovers (Safari 16, Firefox before 125): the form shows in place. */
+@supports not selector(:popover-open) {
+  .buy-popover { flex-basis: 100%; width: auto; margin: 0.25rem 0 0; box-shadow: none; }
+  .buy-popover button[popovertarget], .wish-actions > button[popovertarget^="buy_"] { display: none; }
+}
+/* Someone typed in on Shopping: no account, so no photo or colour. */
+.named-buyer { --user-color: var(--border); --user-fg: var(--text-muted); }
+.named-buyer .icon { width: 1.125rem; height: 1.125rem; }
+
+/* The price box carries its $ inside. */
+.money-field { position: relative; }
+.money-field > span {
+  position: absolute;
+  left: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.money-field input { padding-left: 1.625rem; font-variant-numeric: tabular-nums; }
+
+@media (hover: hover) { .person-card-link:hover .birthday-hint .icon { animation: hop 500ms var(--ease-spring); } }
+
+/* My list: drag a wish by its handle (or arrow keys on it) to reorder. */
+.sort-hint { display: flex; align-items: center; gap: 0.375rem; margin: 0 0 0.75rem; font-size: 0.8125rem; color: var(--text-muted); }
+.sort-hint .icon { width: 1rem; height: 1rem; flex: none; }
+.sort-handle {
+  flex: none;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  margin: -0.5rem 0 -0.5rem -0.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none; /* a drag on the handle moves the wish, not the page */
+}
+.sort-handle:hover { color: var(--text); background: var(--surface-sunken); }
+.sort-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sort-handle .icon { width: 1.125rem; height: 1.125rem; }
+.wish-list.is-sorting > * { animation: none; } /* moved cards mustn't rise in again */
+.wish-card.is-sortable { cursor: grab; }
+/* A press-and-hold picks the card up: no text selection or link callout on
+   top of it (touch screens only, so names stay selectable with a mouse). */
+@media (pointer: coarse) {
+  .wish-card.is-sortable { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+}
+.wish-card.is-sortable :is(a, button) { cursor: pointer; }
+.wish-card.is-sortable .sort-handle { cursor: grab; }
+/* Picked up: it floats above the list, following the pointer. */
+.wish-card.is-lifted {
+  z-index: 50;
+  cursor: grabbing;
+  pointer-events: none;
+  box-shadow: var(--shadow-lg), 0 0 0 2px var(--accent);
+  scale: 1.03;
+  rotate: -1deg;
+  transition: scale var(--fast) var(--ease-out), rotate var(--fast) var(--ease-out), box-shadow var(--fast) ease;
+}
+.wish-card.is-lifted .sort-handle { color: var(--accent); }
+.wish-card.is-lifted.is-settling {
+  scale: 1;
+  rotate: 0deg;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), scale 180ms ease, rotate 180ms ease;
+}
+/* Where it will land. */
+.sort-gap {
+  list-style: none;
+  border: 2px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+/* "Changed since you bought it" opens a popover saying what changed. */
+.changed-chip { cursor: pointer; font: inherit; font-size: 0.8125rem; font-weight: 600; }
+.changed-chip:hover { border-color: currentColor; }
+.changed-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.changes-popover {
+  width: min(24rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+}
+.changes-popover::backdrop { background: rgba(15, 23, 42, 0.25); }
+/* Browsers without popovers (Safari 16, Firefox before 125) show the box
+   in place under the chip, open, so what changed is still there to read;
+   the chip and "Got it" do nothing there, so they look like plain text. */
+@supports not selector(:popover-open) {
+  .changes-popover { flex-basis: 100%; width: auto; margin: 0.25rem 0 0; box-shadow: none; }
+  .changes-popover > button[popovertarget] { display: none; }
+  .changed-chip { cursor: default; }
+  .changed-chip .icon-chevron-down { display: none; }
+}
+.changes-popover h3 { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.5rem; font-size: 1.0625rem; }
+.changes-popover h3 .icon { color: var(--status-in_progress); }
+.changes-popover p { margin: 0 0 0.75rem; color: var(--text-muted); font-size: 0.9375rem; }
+.changes-list { display: grid; gap: 0.625rem; margin: 0 0 1rem; }
+.changes-list dt { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.changes-list dd { margin: 0.125rem 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; overflow-wrap: anywhere; }
+.changes-list dd .icon { width: 1rem; height: 1rem; color: var(--text-muted); flex: none; }
+.changes-list del { color: var(--text-muted); }
+.changes-list ins { text-decoration: none; font-weight: 600; }
+.changes-popover .changes-hint { font-size: 0.8125rem; }
+
+/* Shopping: what you've bought, by person. */
+.shop-lists { margin-bottom: 2rem; }
+.shop-list-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.shop-list-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.375rem 1rem 0.375rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text);
+  transition: border-color var(--fast), transform var(--medium) var(--ease-spring);
+}
+@media (hover: hover) { .shop-list-chip:hover { text-decoration: none; border-color: var(--user-color); transform: translateY(-1px); } }
+.shop-list-chip .person-avatar { width: 2.25rem; height: 2.25rem; font-size: 0.8125rem; flex: none; }
+@media (hover: hover) { .shop-list-chip:hover .person-avatar { transform: rotate(-6deg); } }
+.shop-list-name { display: flex; flex-direction: column; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.shop-list-name small { font-size: 0.75rem; font-weight: 500; color: var(--text-muted); }
+.shopping-group + .shopping-group { margin-top: 2rem; }
+.shopping-person { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem; }
+.shopping-person .person-avatar { width: 2.25rem; height: 2.25rem; font-size: 0.8125rem; }
+.shopping-person a { color: var(--text); }
+.shopping-subtotal { margin-left: auto; font-size: 1rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* Gifts you marked as someone else's: their own totals, under yours. */
+/* Shopping: how many gifts are at each step, then each gift's own steps
+   (In cart, Ordered, Arrived, Wrapped). Steps up to where it's at are filled. */
+.progress-summary { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0 0 1.5rem; padding: 0; list-style: none; }
+.progress-summary li {
+  display: inline-flex; align-items: center; gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--text-muted); font-size: 0.875rem;
+}
+.progress-summary li strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.progress-summary li .icon { width: 1rem; height: 1rem; color: var(--accent); }
+.progress-summary li.is-none { opacity: 0.55; }
+.progress-steps { display: flex; flex-wrap: wrap; gap: 0; margin-top: 0.625rem; }
+.progress-steps > form { display: contents; }
+.progress-step {
+  display: inline-flex; align-items: center; gap: 0.3125rem;
+  min-height: 30px; padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border); margin-left: -1px;
+  background: var(--surface); color: var(--text-muted);
+  font: inherit; font-size: 0.8125rem; cursor: pointer;
+}
+.progress-steps > form:first-child .progress-step { margin-left: 0; border-radius: 999px 0 0 999px; }
+.progress-steps > button.progress-step { border-radius: 0 999px 999px 0; }
+.progress-step .icon { width: 0.9375rem; height: 0.9375rem; }
+.progress-step:hover:not(:disabled) { color: var(--text); background: var(--surface-sunken); }
+.progress-step.is-done { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); position: relative; }
+/* Under the steps: the tracking link (or number, to copy), and its box. */
+.tracking-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; margin-top: 0.5rem; font-size: 0.875rem; }
+.tracking-label { display: inline-flex; align-items: center; gap: 0.375rem; min-width: 0; color: var(--text-muted); }
+.tracking-label > .icon { flex: none; width: 1rem; height: 1rem; color: var(--accent); }
+.tracking-link { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; font-weight: 600; }
+.tracking-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22rem; }
+.tracking-link .icon { flex: none; width: 0.875rem; height: 0.875rem; }
+.tracking-copy { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.tracking-copy code { font-family: var(--font-mono); color: var(--text); overflow-wrap: anywhere; }
+.tracking-line > form, .tracking-copy form { display: contents; }
+.tracking-popover .form-field, .paid-popover .form-field { margin: 0 0 0.75rem; }
+.paid-popover input { width: 100%; }
+.tracking-label strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.tracking-popover input { width: 100%; font-family: var(--font-mono); font-size: 0.875rem; }
+.progress-step[aria-pressed="true"] { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); cursor: default; }
+
+/* "Given", the last step: what happens, before it does. */
+.give-popover p { margin: 0 0 0.5rem; }
+.give-popover ul { margin: 0 0 0.75rem; padding-left: 1.25rem; display: grid; gap: 0.25rem; font-size: 0.9375rem; }
+.given-line { margin: 0.375rem 0 0; font-size: 0.8125rem; color: var(--text-muted); }
+/* The archive of given gifts, on My list and Shopping. */
+.gift-archive { margin-top: 2rem; }
+.gift-archive > summary {
+  display: flex; align-items: center; gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); font-weight: 650; cursor: pointer; list-style: none;
+}
+.gift-archive > summary::-webkit-details-marker { display: none; }
+.gift-archive > summary .icon { color: var(--accent); }
+.gift-archive > summary .icon-chevron-down { margin-left: auto; transition: transform var(--medium) var(--ease-out); }
+.gift-archive[open] > summary .icon-chevron-down { transform: rotate(180deg); }
+.gift-archive > p { margin: 0.75rem 0; color: var(--text-muted); font-size: 0.9375rem; }
+
+.danger-zone { justify-content: space-between; }
+.page-header > div > p { margin: 0.25rem 0 0; color: var(--text-muted); }
+
+/* ---------- Icons & motion ---------- */
+form[aria-busy="true"] .btn {
+  cursor: progress;
+}
+.dashboard-grid > *,
+.wish-list > *,
+.invite-banner {
+  animation: rise-in 480ms var(--ease-out) backwards;
+}
+.dashboard-grid > :nth-child(2), .wish-list > :nth-child(2) { animation-delay: 40ms; }
+.dashboard-grid > :nth-child(3), .wish-list > :nth-child(3) { animation-delay: 80ms; }
+.dashboard-grid > :nth-child(4), .wish-list > :nth-child(4) { animation-delay: 120ms; }
+.dashboard-grid > :nth-child(5), .wish-list > :nth-child(5) { animation-delay: 160ms; }
+.dashboard-grid > :nth-child(n+6), .wish-list > :nth-child(n+6) { animation-delay: 200ms; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 719px) {
+  .wish-layout { grid-template-columns: 1fr; }
+  .wish-side { display: contents; }
+  .share-list { order: 1; }
+  .wish-list { gap: 0.5rem; }
+  .wish-card { flex-wrap: wrap; padding: 0.625rem 0.625rem 0.625rem 1rem; }
+  .sort-handle { width: 2.25rem; } /* an easier target for a thumb */
+  .wish-actions { width: 100%; justify-content: flex-start; }
+  /* Other people's wishes (their list, Shopping): the name gets the full
+     width, and the buttons sit to the right of the price and status chips
+     rather than on a row of their own, so more cards fit on a screen. */
+  .wish-list:not(.is-own) .wish-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.25rem 0.5rem;
+  }
+  .wish-list:not(.is-own) .wish-main { display: contents; }
+  .wish-list:not(.is-own) .wish-name { grid-column: 1 / -1; grid-row: 1; }
+  .wish-list:not(.is-own) .wish-meta { grid-column: 1; grid-row: 2; }
+  .wish-list:not(.is-own) .wish-status { grid-column: 1; grid-row: 3; }
+  .wish-list:not(.is-own) .progress-steps { grid-column: 1 / -1; grid-row: 4; margin-top: 0.25rem; }
+  .wish-list:not(.is-own) .given-line { grid-column: 1 / -1; grid-row: 5; margin-top: 0; }
+  .wish-list:not(.is-own) .tracking-line { grid-column: 1 / -1; grid-row: 6; margin-top: 0.125rem; }
+  .wish-list:not(.is-own) .paid-line { grid-row: 7; }
+  /* All five steps on one row: icon over word. */
+  .progress-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .progress-step { flex-direction: column; justify-content: center; gap: 0.125rem; min-height: 44px; padding: 0.25rem 0.125rem; }
+  .progress-step span { font-size: 0.6875rem; }
+  .progress-steps > .buy-popover { grid-column: 1 / -1; }
+  .wish-list:not(.is-own) .wish-actions {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    align-self: end;
+    width: auto;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.25rem;
+  }
+  .wish-list:not(.is-own) .wish-actions .btn { padding-inline: 0.625rem; }
+  .wish-status .status-chip { padding: 0.125rem 0.5rem; font-size: 0.75rem; }
+  /* My own list only has two icon buttons: they fit beside the name, so each
+     card stays one row instead of growing a second one for the buttons. */
+  .wish-list.is-own .wish-card { flex-wrap: nowrap; gap: 0.5rem; }
+  .wish-list.is-own .wish-actions { width: auto; flex-wrap: nowrap; gap: 0.125rem; }
+  .got-button span { display: none; }
+}
+
+/* ---------- What's new (layouts/_changelog) ---------- */
+.changelog-dialog {
+  width: min(32rem, calc(100vw - 2rem)); max-height: min(40rem, calc(100dvh - 2rem)); padding: 1.5rem;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+}
+.changelog-dialog[open] { display: flex; flex-direction: column; animation: pop 320ms var(--ease-spring); }
+.changelog-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(3px); }
+.changelog-dialog > h2 { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.75rem; }
+.changelog-dialog > h2 .icon { color: var(--accent); }
+.changelog-body { overflow-y: auto; min-height: 0; }
+.changelog-release + .changelog-release { margin-top: 1.25rem; }
+.changelog-release h3 { font-size: 1rem; margin: 0 0 0.375rem; }
+.changelog-release h3 small { font-weight: 400; color: var(--text-muted); }
+.changelog-release ul { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.375rem; font-size: 0.9375rem; }
+.changelog-dialog .form-actions { margin-top: 1.25rem; justify-content: flex-end; }
+.app-version { margin: 2rem 0 0; text-align: center; }
+
+/* ---------- Christmas mode ----------
+ * An admin's switch (Settings) puts .christmas on <body>. Everything here
+ * hangs off it: outlined Christmas icons behind the page, a wreath round
+ * every avatar, a string of lights under the top bar, and snow (20 flakes at
+ * a time, snow_controller.js) that piles up along the bottom the longer the
+ * page is open. None of it catches a tap. The art lives in images/christmas. */
+
+/* Trees, candy canes, Santas, sleighs, stars and the rest, outlined in the
+   theme's ink: the tile is a mask, so one drawing suits light and dark. */
+body.christmas::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--xmas-pattern);
+  -webkit-mask: url("/christmas/pattern.svg") 0 0 / 504px 504px repeat;
+  mask: url("/christmas/pattern.svg") 0 0 / 504px 504px repeat;
+}
+
+/* A wreath round every avatar, everyone's their own (--wreath, set by
+   person_avatar: Wreath draws it from their id). The avatar fills its middle. */
+.christmas .person-avatar { position: relative; margin-inline: 0.5rem; }
+.christmas .nav-avatar { margin-inline: 0.375rem; }
+.christmas .profile-avatar { margin-inline: 1.25rem; }
+.christmas .person-avatar::after {
+  content: "";
+  position: absolute;
+  inset: -28%;
+  background: var(--wreath) center / contain no-repeat;
+  pointer-events: none;
+}
+.christmas .avatar-preview::after { content: none; } /* not on the photo being chosen */
+
+/* Lights strung along the bottom edge of the top bar, one bulb per swag of
+   wire, in five colours, each twinkling on a beat of its own. 96 bulbs,
+   44px apart, reach across 4,224px; on a screen wider than that they space
+   out (--gap) so the string still runs edge to edge. */
+.xmas-lights {
+  --gap: max(44px, calc(100vw / 96));
+  position: absolute;
+  top: calc(100% - 3px);
+  left: 0;
+  right: 0;
+  z-index: 0; /* under the account menu */
+  height: 30px;
+  display: flex;
+  overflow: clip visible; /* cut the string at the screen's edge, but not the glow below it */
+  pointer-events: none;
+  background: url("/christmas/wire.svg") 0 0 / var(--gap) 14px repeat-x;
+}
+.xmas-lights span {
+  --bulb: #ff4d4d;
+  position: relative;
+  flex: none;
+  width: var(--gap);
+}
+.xmas-lights span::before { /* the socket, on the wire */
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: calc(50% - 3px);
+  width: 6px;
+  height: 5px;
+  border-radius: 1px;
+  background: #3a463d;
+}
+.xmas-lights span::after { /* the bulb */
+  content: "";
+  position: absolute;
+  top: 10px;
+  left: calc(50% - 4.5px);
+  width: 9px;
+  height: 14px;
+  border-radius: 50% 50% 50% 50% / 40% 40% 60% 60%;
+  background: var(--bulb);
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--bulb) 70%, transparent), 0 0 14px 4px color-mix(in srgb, var(--bulb) 30%, transparent);
+  animation: twinkle-bulb 2.4s ease-in-out infinite alternate;
+}
+.xmas-lights span:nth-child(5n+2) { --bulb: #ffd23f; }
+.xmas-lights span:nth-child(5n+3) { --bulb: #3ddc84; }
+.xmas-lights span:nth-child(5n+4) { --bulb: #4dabff; }
+.xmas-lights span:nth-child(5n+5) { --bulb: #ff7ad9; }
+.xmas-lights span:nth-child(2n)::after { animation-duration: 1.9s; animation-delay: -0.7s; }
+.xmas-lights span:nth-child(3n)::after { animation-duration: 3.1s; animation-delay: -1.6s; }
+.xmas-lights span:nth-child(7n)::after { animation-duration: 1.3s; animation-delay: -0.4s; }
+/* Opacity only (the glow fades with the bulb): animating the glow itself
+   would repaint every bulb's glow every frame. */
+@keyframes twinkle-bulb {
+  from { opacity: 1; }
+  to { opacity: 0.35; }
+}
+
+/* Snow falls over the page between the top bar and (on a phone) the tab
+   bar, never behind them: they blur what's behind them, and flakes moving
+   there would make the browser redo that blur every frame. The top is the
+   bar's height (--snow-top, measured by snow_controller.js). Each flake falls
+   straight down (.snowflake) while its drawing sways and turns (svg). */
+.snow {
+  position: fixed;
+  inset: var(--snow-top, 0px) 0 calc(var(--tab-bar-h, 0px) + env(safe-area-inset-bottom, 0px));
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--snow);
+  transition: bottom 260ms var(--ease-out);
+}
+.tab-bar-hidden .snow { bottom: env(safe-area-inset-bottom, 0px); } /* follows the tab bar away */
+.snowflake {
+  position: absolute;
+  top: 0;
+  left: var(--x);
+  width: var(--size);
+  opacity: var(--opacity);
+  animation: snow-fall var(--fall) linear var(--delay) infinite;
+  will-change: transform;
+}
+.snowflake svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  animation: snow-sway var(--sway-time) ease-in-out infinite alternate;
+}
+@keyframes snow-fall {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(100vh); }
+}
+@keyframes snow-sway {
+  from { transform: translateX(calc(var(--sway) * -1)) rotate(calc(var(--spin) * -1)); }
+  to { transform: translateX(var(--sway)) rotate(var(--spin)); }
+}
+/* Where flakes land: a drift along the bottom of the snow (on a phone, on
+   top of the tab bar). Drawn over the falling flakes, so they sink into it. */
+.snow-pile {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  display: block;
+  fill: var(--snow-pile);
+  filter: drop-shadow(0 -1px 2px var(--snow-pile-edge));
+}
+
+/* Snow and twinkling are all motion: with reduced motion asked for, no snow
+   and the lights stay lit. */
+@media (prefers-reduced-motion: reduce) {
+  .snow { display: none; }
+  @keyframes snow-fall { }
+  @keyframes snow-sway { }
+  .xmas-lights span::after { animation: none; }
+}
+
+/* ---------- Reduced motion ----------
+ * Things fade instead of moving. Hearth does its own; this is the same for
+ * Wishlists' own motion, and test/reduced_motion_test.rb finds what's missing.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :is(.wish-card, .shop-list-chip):hover,
+  .shop-list-chip:hover .person-avatar,
+  .wish-link:hover .icon { transform: none; }
+  .gift-archive > summary .icon-chevron-down { transition: none; }
+  .wish-card.is-lifted { rotate: 0deg; scale: 1; }
+  .wish-card.is-lifted, .wish-card.is-lifted.is-settling { transition: none; }
+}

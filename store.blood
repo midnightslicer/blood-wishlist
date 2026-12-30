@@ -1,0 +1,400 @@
+namespace blood_wishlist
+
+// Domain store: spaces, users, wishes, purchases, gifts, invitations,
+// settings, photos, and the daily jobs. All state lives in SQLite; every
+// request opens its own connection. Dates are `D` values stored as
+// "YYYY-MM-DD" text; timestamps are Unix seconds.
+
+// ---------- settings (encrypted at rest, keyed by SECRET_KEY_BASE) ----------
+
+fn setting_raw(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT value FROM settings WHERE key = ?1", [p_text(key)])? } catch { _ => return .None }
+    if rows.is_empty() { return .None }
+    v_opt_text(rows[0], 0)
+}
+
+pub fn setting_get_raw(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } {
+    setting_raw(mut db, key)
+}
+
+pub fn setting_get(mut db: bsqlite.Database, secret: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = setting_raw(mut db, key) ?? return .None
+    let bytes = base64_decode_std(raw) ?? return .None
+    match decrypt_value(secret, bytes.view_of()) {
+        .Some(v) => if v.trim().is_empty() { .None } else { .Some(v) },
+        .None => .None,
+    }
+}
+
+pub fn setting_set(mut db: bsqlite.Database, secret: str, key: str, value: Option<str>) -> bool needs { std.sys.Fs, std.sys.Random } {
+    match value {
+        .None => {
+            let _ = try { exec_p(mut db, "DELETE FROM settings WHERE key = ?1", [p_text(key)])? } catch { _ => return false }
+            true
+        }
+        .Some(v) => {
+            if v.trim().is_empty() {
+                let _ = try { exec_p(mut db, "DELETE FROM settings WHERE key = ?1", [p_text(key)])? } catch { _ => return false }
+                return true
+            }
+            let enc = encrypt_value(secret, v) ?? return false
+            let _ = try { exec_p(mut db, "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [p_text(key), p_text(base64_encode_std(enc.view_of()))])? } catch { _ => return false }
+            true
+        }
+    }
+}
+
+pub fn app_name(mut db: bsqlite.Database, secret: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    match std.sys.Env.var("APP_NAME") {
+        .Some(v) if !v.trim().is_empty() => return v.trim(),
+        _ => (),
+    }
+    setting_get(mut db, secret, "app_name") ?? "Wishlists"
+}
+
+pub fn app_url(mut db: bsqlite.Database, secret: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    match std.sys.Env.var("APP_URL") {
+        .Some(v) if !v.trim().is_empty() => return .Some(v.trim()),
+        _ => (),
+    }
+    setting_get(mut db, secret, "app_url")
+}
+
+pub fn christmas_mode(mut db: bsqlite.Database, secret: str) -> bool needs { std.sys.Fs } {
+    setting_get(mut db, secret, "christmas_mode") == .Some("true")
+}
+
+fn setting_env(mut db: bsqlite.Database, secret: str, key: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if setting_get(mut db, secret, key) is .Some(v) { return .Some(v) }
+    match std.sys.Env.var(std.text.ascii_upper_str(key)) {
+        .Some(v) => {
+            let t = v.trim()
+            if t.is_empty() { .None } else { .Some(t.clone()) }
+        }
+        .None => .None,
+    }
+}
+
+pub fn smtp_configured(mut db: bsqlite.Database, secret: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    setting_env(mut db, secret, "smtp_host").is_some()
+}
+
+pub fn email_enabled(mut db: bsqlite.Database, secret: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    smtp_configured(mut db, secret) || std.sys.Env.var("BLOOD_ENV") == .Some("development") || std.sys.Env.var("BLOOD_DEV") == .Some("1")
+}
+
+pub fn mail_from(mut db: bsqlite.Database, secret: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let host = app_url(mut db, secret) ?? "localhost"
+    let h = host_of(host) ?? "localhost"
+    setting_env(mut db, secret, "smtp_from") ?? "${app_name(mut db, secret)} <no-reply@${h}>"
+}
+
+pub fn smtp_port(mut db: bsqlite.Database, secret: str) -> i64 needs { std.sys.Fs, std.sys.Env } {
+    parse_i64_safe(setting_env(mut db, secret, "smtp_port") ?? "") ?? 587
+}
+
+pub fn smtp_tls_flag(mut db: bsqlite.Database, secret: str) -> bool needs { std.sys.Fs } {
+    setting_get(mut db, secret, "smtp_tls") == .Some("true")
+}
+
+pub fn smtp_password(mut db: bsqlite.Database, secret: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    setting_env(mut db, secret, "smtp_password")
+}
+
+pub fn setup_pending(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT COUNT(*) FROM users")? } catch { _ => return false }
+    if rows.is_empty() { return false }
+    v_int(rows[0], 0) == 0
+}
+
+pub fn user_count(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT COUNT(*) FROM users")? } catch { _ => return 0 }
+    if rows.is_empty() { 0 } else { v_int(rows[0], 0) }
+}
+
+// ---------- users ----------
+
+pub struct User {
+    pub id: i64,
+    pub space_id: i64,
+    pub email: str,
+    pub password_hash: str,
+    pub reset_token_digest: Option<str>,
+    pub reset_sent_at: Option<i64>,
+    pub session_token: str,
+    pub display_name: str,
+    pub color: str,
+    pub birthday: Option<D>,
+    pub admin: bool,
+    pub organizer: bool,
+    pub webauthn_id: Option<str>,
+    pub otp_secret: Option<str>,
+    pub otp_enabled_at: Option<i64>,
+    pub otp_last_used_step: Option<i64>,
+    pub otp_recovery_codes: Vec<str>,
+    pub share_token: Option<str>,
+    pub christmas_nudged_on: Option<D>,
+    pub birthday_nudged_on: Option<D>,
+    pub last_seen_version: Option<str>,
+    pub birthday_prompt_dismissed_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub fn user_palette() -> Vec<str> {
+    let v = Vec.new<str>()
+    for c in ["#6366f1", "#8b5cf6", "#ec4899", "#f43f5e", "#ef4444", "#f97316", "#f59e0b", "#eab308", "#84cc16", "#22c55e", "#10b981", "#14b8a6", "#06b6d4", "#0ea5e9", "#3b82f6", "#64748b", "#a8a29e", "#d97706", "#9333ea", "#0f766e"] { v.push(c.clone()) }
+    v
+}
+
+const USER_COLS: str = "id, space_id, email, password_hash, reset_password_token_digest, reset_password_sent_at, session_token, display_name, color, birthday, admin, organizer, webauthn_id, otp_secret, otp_enabled_at, otp_last_used_step, otp_recovery_codes, share_token, christmas_nudged_on, birthday_nudged_on, last_seen_version, birthday_prompt_dismissed_at, created_at, updated_at"
+
+fn parse_opt_date(s: Option<str>) -> Option<D> {
+    match s { .Some(v) => parse_date(v), .None => .None }
+}
+
+pub fn user_from_row(row: [bsqlite.OwnedVal]) -> User {
+    let codes = Vec.new<str>()
+    if v_opt_text(row, 16) is .Some(raw) {
+        for part in raw.split(",") {
+            if !part.trim().is_empty() { codes.push(part.trim()) }
+        }
+    }
+    User {
+        id: v_int(row, 0),
+        space_id: v_int(row, 1),
+        email: v_text(row, 2),
+        password_hash: v_text(row, 3),
+        reset_token_digest: v_opt_text(row, 4),
+        reset_sent_at: v_opt_int(row, 5),
+        session_token: v_text(row, 6),
+        display_name: v_text(row, 7),
+        color: v_text(row, 8),
+        birthday: parse_opt_date(v_opt_text(row, 9)),
+        admin: v_bool(row, 10),
+        organizer: v_bool(row, 11),
+        webauthn_id: v_opt_text(row, 12),
+        otp_secret: match v_opt_text(row, 13) { .Some(v) if !v.is_empty() => .Some(v), _ => .None },
+        otp_enabled_at: v_opt_int(row, 14),
+        otp_last_used_step: v_opt_int(row, 15),
+        otp_recovery_codes: codes,
+        share_token: v_opt_text(row, 17),
+        christmas_nudged_on: parse_opt_date(v_opt_text(row, 18)),
+        birthday_nudged_on: parse_opt_date(v_opt_text(row, 19)),
+        last_seen_version: v_opt_text(row, 20),
+        birthday_prompt_dismissed_at: v_opt_int(row, 21),
+        created_at: v_int(row, 22),
+        updated_at: v_int(row, 23),
+    }
+}
+
+pub fn find_user(mut db: bsqlite.Database, id: i64) -> Option<User> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${USER_COLS} FROM users WHERE id = ?1", [p_int(id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(user_from_row(rows[0])) }
+}
+
+pub fn find_user_by_email(mut db: bsqlite.Database, email: str) -> Option<User> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${USER_COLS} FROM users WHERE lower(email) = ?1", [p_text(to_lower_ascii(email.trim()))])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(user_from_row(rows[0])) }
+}
+
+pub fn all_users(mut db: bsqlite.Database) -> Vec<User> needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT ${USER_COLS} FROM users ORDER BY display_name")? } catch { _ => return Vec.new<User>() }
+    let out = Vec.new<User>()
+    for row in rows { out.push(user_from_row(row)) }
+    out
+}
+
+pub fn space_users(mut db: bsqlite.Database, space_id: i64) -> Vec<User> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${USER_COLS} FROM users WHERE space_id = ?1 ORDER BY display_name", [p_int(space_id)])? } catch { _ => return Vec.new<User>() }
+    let out = Vec.new<User>()
+    for row in rows { out.push(user_from_row(row)) }
+    out
+}
+
+pub fn user_password_set(u: User) -> bool { password_set(u.password_hash) }
+
+pub fn user_two_factor_enabled(u: User) -> bool { u.otp_enabled_at.is_some() && u.otp_secret.is_some() }
+
+pub fn user_can_invite(u: User) -> bool { u.organizer || u.admin }
+
+pub fn user_ask_birthday(u: User) -> bool { u.birthday.is_none() && u.birthday_prompt_dismissed_at.is_none() }
+
+pub fn suggested_color(mut db: bsqlite.Database, space_id: Option<i64>) -> str needs { std.sys.Fs } {
+    let taken = Vec.new<str>()
+    match space_id {
+        .Some(sid) => for u in space_users(mut db, sid) { taken.push(u.color.clone()) },
+        .None => (),
+    }
+    for c in user_palette() {
+        if !taken.contains(c) { return c.clone() }
+    }
+    user_palette()[0].clone()
+}
+
+fn hex_ok(c: str) -> bool {
+    if c.len() != 7 { return false }
+    let bytes: [u8] = c
+    for i in 1..7 {
+        let b = bytes[i]
+        if !std.text.is_ascii_hexdigit(b) { return false }
+    }
+    true
+}
+
+pub fn normalize_color(raw: str) -> str {
+    let c = to_lower_ascii(raw.trim())
+    if c.is_empty() { return user_palette()[0].clone() }
+    if !c.starts_with("#") { c = "#${c}" }
+    if c.len() == 7 && hex_ok(c) { c.clone() } else { user_palette()[0].clone() }
+}
+
+pub fn valid_color(raw: str) -> bool {
+    let c = to_lower_ascii(raw.trim())
+    if c.is_empty() { return false }
+    if !c.starts_with("#") { c = "#${c}" }
+    if c.len() != 7 { return false }
+    if !hex_ok(c) { return false }
+    true
+    true
+}
+
+pub fn create_user(mut db: bsqlite.Database, space_id: i64, email: str, password_hash: str, display_name: str, color: str, organizer: bool, admin: bool, now: i64) -> Option<i64> needs { std.sys.Fs, std.sys.Random } {
+    let _ = exec_p(mut db, "INSERT INTO users (space_id, email, password_hash, session_token, display_name, color, admin, organizer, last_seen_version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '1.0', ?9, ?9)",
+        [p_int(space_id), p_text(email), p_text(password_hash), p_text(random_token(16) ?? ""), p_text(display_name), p_text(color), p_bool(admin), p_bool(organizer), p_int(now)]) ?? return .None
+    .Some(last_id(db))
+}
+
+pub fn update_user_profile(mut db: bsqlite.Database, user: User, display_name: str, color: str, birthday: Option<D>, now: i64) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "UPDATE users SET display_name = ?1, color = ?2, birthday = ?3, updated_at = ?4 WHERE id = ?5",
+        [p_text(display_name), p_text(color), p_opt_text(match birthday { .Some(d) => .Some(fmt_date(d)), .None => .None }), p_int(now), p_int(user.id)]) ?? return false
+    true
+}
+
+pub fn set_user_webauthn_id(mut db: bsqlite.Database, user_id: i64, handle: str, now: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE users SET webauthn_id = ?1, updated_at = ?2 WHERE id = ?3 AND webauthn_id IS NULL", [p_text(handle), p_int(now), p_int(user_id)])
+}
+
+pub fn set_user_password(mut db: bsqlite.Database, user: User, hash: str, now: i64) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let _ = exec_p(mut db, "UPDATE users SET password_hash = ?1, reset_password_token_digest = NULL, reset_password_sent_at = NULL, session_token = ?2, remember_token_digest = NULL, remember_created_at = NULL, updated_at = ?3 WHERE id = ?4",
+        [p_text(hash), p_text(random_token(16) ?? ""), p_int(now), p_int(user.id)]) ?? return false
+    true
+}
+
+pub fn set_user_session_token(mut db: bsqlite.Database, user: User, token: str, now: i64) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let _ = exec_p(mut db, "UPDATE users SET session_token = ?1, updated_at = ?2 WHERE id = ?3", [p_text(token), p_int(now), p_int(user.id)]) ?? return false
+    true
+}
+
+pub fn set_user_field(mut db: bsqlite.Database, user: User, sql: str, params: Vec<bsqlite.OwnedVal>) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, sql, params) ?? return false
+    true
+}
+
+pub fn sign_out_everywhere(mut db: bsqlite.Database, user: User, now: i64) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let _ = exec_p(mut db, "DELETE FROM sign_in_links WHERE user_id = ?1", [p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "UPDATE users SET session_token = ?1, remember_token_digest = NULL, remember_created_at = NULL, updated_at = ?2 WHERE id = ?3",
+        [p_text(random_token(16) ?? ""), p_int(now), p_int(user.id)]) ?? return false
+    true
+}
+
+pub fn delete_user_cascade(mut db: bsqlite.Database, user: User) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "DELETE FROM passkeys WHERE user_id = ?1", [p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM sign_in_links WHERE user_id = ?1", [p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM photos WHERE user_id = ?1", [p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM purchases WHERE user_id = ?1 OR recorded_by_id = ?2", [p_int(user.id), p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM gifts WHERE user_id = ?1 OR giver_id = ?2", [p_int(user.id), p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM invitations WHERE invited_by_id = ?1", [p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM wishes WHERE user_id = ?1", [p_int(user.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM users WHERE id = ?1", [p_int(user.id)]) ?? return false
+    true
+}
+
+// ---------- spaces ----------
+
+pub struct Space {
+    pub id: i64,
+    pub name: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub members_count: i64,
+}
+
+fn space_from_row(row: [bsqlite.OwnedVal], with_count: bool) -> Space {
+    Space { id: v_int(row, 0), name: v_text(row, 1), created_at: v_int(row, 2), updated_at: v_int(row, 3), members_count: if with_count { v_int(row, 4) } else { 0 } }
+}
+
+pub fn find_space(mut db: bsqlite.Database, id: i64) -> Option<Space> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT id, name, created_at, updated_at FROM spaces WHERE id = ?1", [p_int(id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(space_from_row(rows[0], false)) }
+}
+
+pub fn all_spaces(mut db: bsqlite.Database) -> Vec<Space> needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT spaces.id, spaces.name, spaces.created_at, spaces.updated_at, COUNT(users.id) FROM spaces LEFT JOIN users ON users.space_id = spaces.id GROUP BY spaces.id ORDER BY spaces.name")? } catch { _ => return Vec.new<Space>() }
+    let out = Vec.new<Space>()
+    for row in rows { out.push(space_from_row(row, true)) }
+    out
+}
+
+pub fn create_space(mut db: bsqlite.Database, name: str, now: i64) -> Option<i64> needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "INSERT INTO spaces (name, created_at, updated_at) VALUES (?1, ?2, ?2)", [p_text(name), p_int(now)]) ?? return .None
+    .Some(last_id(db))
+}
+
+pub fn rename_space(mut db: bsqlite.Database, space: Space, name: str, now: i64) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "UPDATE spaces SET name = ?1, updated_at = ?2 WHERE id = ?3", [p_text(name), p_int(now), p_int(space.id)]) ?? return false
+    true
+}
+
+pub fn delete_space_cascade(mut db: bsqlite.Database, space: Space) -> bool needs { std.sys.Fs } {
+    for u in space_users(mut db, space.id) {
+        if !delete_user_cascade(mut db, u) { return false }
+    }
+    let _ = exec_p(mut db, "DELETE FROM invitations WHERE space_id = ?1", [p_int(space.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM spaces WHERE id = ?1", [p_int(space.id)]) ?? return false
+    true
+}
+
+// ---------- photos (stored in the database) ----------
+
+pub struct Photo {
+    pub id: i64,
+    pub user_id: i64,
+    pub version: str,
+    pub content_type: str,
+    pub data: Vec<u8>,
+    pub created_at: i64,
+}
+
+pub fn photo_for_user(mut db: bsqlite.Database, user_id: i64) -> Option<Photo> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT id, user_id, version, content_type, data, created_at FROM photos WHERE user_id = ?1 ORDER BY id DESC LIMIT 1", [p_int(user_id)])? } catch { _ => return .None }
+    if rows.is_empty() { return .None }
+    let r = rows[0]
+    let raw = v_blob(r, 4) ?? return .None
+    let data = Vec.with_capacity(raw.len())
+    for b in raw { data.push(b) }
+    .Some(Photo { id: v_int(r, 0), user_id: v_int(r, 1), version: v_text(r, 2), content_type: v_text(r, 3), data, created_at: v_int(r, 5) })
+}
+
+pub fn photo_version_for(mut db: bsqlite.Database, user_id: i64) -> Option<str> needs { std.sys.Fs } {
+    match photo_for_user(mut db, user_id) { .Some(p) => .Some(p.version), .None => .None }
+}
+
+pub fn save_photo(mut db: bsqlite.Database, user_id: i64, content_type: str, data: Vec<u8>, now: i64) -> Option<str> needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "DELETE FROM photos WHERE user_id = ?1", [p_int(user_id)]) ?? return .None
+    let _ = exec_p(mut db, "INSERT INTO photos (user_id, version, content_type, data, created_at) VALUES (?1, '', ?2, ?3, ?4)",
+        [p_int(user_id), p_text(content_type), p_blob(data.view_of()), p_int(now)]) ?? return .None
+    let id = last_id(db)
+    let version = "${id}-${now}"
+    let _ = exec_p(mut db, "UPDATE photos SET version = ?1 WHERE id = ?2", [p_text(version), p_int(id)]) ?? return .None
+    .Some(version)
+}
+
+pub fn delete_photo(mut db: bsqlite.Database, user_id: i64) needs { std.sys.Fs } {
+    try { let _ = exec_p(mut db, "DELETE FROM photos WHERE user_id = ?1", [p_int(user_id)])? } catch { _ => () }
+}
+
+pub fn photo_count(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT COUNT(*) FROM photos")? } catch { _ => return 0 }
+    if rows.is_empty() { 0 } else { v_int(rows[0], 0) }
+}

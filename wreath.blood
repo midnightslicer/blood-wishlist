@@ -1,0 +1,110 @@
+namespace blood_wishlist
+
+pub const WREATH_VERSION: u64 = 1
+
+pub const WREATH_LEAF: str = "M0 -8 C4 -4 4 4 0 8 C-4 4 -4 -4 0 -8 Z"
+
+pub struct Rng {
+    state: u64,
+}
+
+pub fn rng_new(seed: u64) -> Rng {
+    Rng { state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed } }
+}
+
+@overflow(wrap)
+pub fn rng_next(mut r: Rng) -> u64 {
+    r.state ^= r.state >> 12
+    r.state ^= r.state << 25
+    r.state ^= r.state >> 27
+    r.state * 2685821657736338717
+}
+
+pub fn rng_float(mut r: Rng) -> f64 {
+    (rng_next(mut r) >> 11).to_f64() / 9007199254740992.0
+}
+
+pub fn rng_between(mut r: Rng, low: f64, high: f64) -> f64 {
+    low + rng_float(mut r) * (high - low)
+}
+
+pub fn rng_int(mut r: Rng, low: i64, high: i64) -> i64 {
+    low + (rng_next(mut r) % (high - low + 1).to_u64()).to_i64()
+}
+
+pub fn fmt1(v: f64) -> str {
+    let s = std.f64.round(v * 10.0).to_i64()
+    if s >= 0 && s < 10 { "0.$s" } else if s >= 10 && s < 100 { "${s / 10}.${s % 10}" } else { "${s / 10}.${s % 10}" }
+}
+
+fn fmt2(v: f64) -> str {
+    let s = std.f64.round(v * 100.0).to_i64()
+    if s < 10 { "0.0$s" } else if s < 100 { "0.${s / 10}$s" } else if s < 1000 { "${s / 100}.${s / 10 % 10}${s % 10}" } else { "${s / 100}.${s / 10 % 10}${s % 10}" }
+}
+
+pub fn wreath_svg(seed: i64) -> str {
+    let rng = rng_new((seed * 7919 + 17).to_u64())
+    let hue = rng_between(mut rng, 95.0, 170.0)
+    let saturation = rng_between(mut rng, 35.0, 62.0)
+    let lightness = rng_between(mut rng, 24.0, 34.0)
+    let greens = Vec.new<str>()
+    for step in [-6i64, 0, 5, 10] {
+        greens.push("hsl(${hue.to_i64()}, ${saturation.to_i64()}%, ${lightness.to_i64() + step}%)")
+    }
+    let bow_angle = 90.0 + rng_between(mut rng, -40.0, 40.0)
+    let shapes = Vec.new<str>()
+    let radii: [f64] = [40.0, 37.0, 43.0]
+    let offsets: [f64] = [0.0, 0.5, rng_float(mut rng)]
+    for ri in 0..3 {
+        let radius = radii[ri]
+        let count = rng_int(mut rng, 20, 30)
+        for k in 0..count {
+            let angle = (k.to_f64() + offsets[ri]) / count.to_f64() * std.f64.TAU
+            let r = radius + rng_between(mut rng, -1.5, 1.5)
+            let tilt = std.f64.round(angle * 180.0 / std.f64.PI + rng_between(mut rng, 15.0, 65.0)).to_i64()
+            let green = greens[rng_int(mut rng, 0, 3).to_u64()]
+            let x = 50.0 + r * std.f64.cos(angle)
+            let y = 50.0 + r * std.f64.sin(angle)
+            let scale = rng_between(mut rng, 0.7, 1.05)
+            shapes.push("<path d=\"$WREATH_LEAF\" fill=\"$green\" transform=\"translate(${fmt1(x)} ${fmt1(y)}) rotate($tilt) scale(${fmt2(scale)})\"/>")
+        }
+    }
+    let extra = rng_int(mut rng, 0, 2)
+    let clusters = rng_int(mut rng, 4, 7)
+    let start = rng_float(mut rng)
+    for k in 0..clusters {
+        let angle = (k.to_f64() / clusters.to_f64() + start) * std.f64.TAU
+        let degrees = angle * 180.0 / std.f64.PI
+        let diff = std.f64.rem_euclid(degrees - bow_angle + 180.0, 360.0) - 180.0
+        if diff < -32.0 || diff > 32.0 {
+            let x = 50.0 + 40.0 * std.f64.cos(angle)
+            let y = 50.0 + 40.0 * std.f64.sin(angle)
+            let kind = if extra != 0 && k % 2 == 0 { extra } else { 0 }
+            if kind == 1 {
+                shapes.push("<circle cx=\"${fmt1(x)}\" cy=\"${fmt1(y)}\" r=\"3.4\" fill=\"#e0b021\"/><circle cx=\"${fmt1(x - 1.0)}\" cy=\"${fmt1(y - 1.0)}\" r=\"1\" fill=\"#fff3c4\"/>")
+            } else if kind == 2 {
+                let rot = std.f64.round(degrees + 90.0).to_i64()
+                shapes.push("<g transform=\"translate(${fmt1(x)} ${fmt1(y)}) rotate($rot)\"><ellipse rx=\"3\" ry=\"4.6\" fill=\"#7a4a23\"/><path d=\"M-2.6 -1.5 H2.6 M-2.8 1 H2.8 M-2 3.2 H2\" stroke=\"#5a3415\" stroke-width=\"0.8\"/></g>")
+            } else {
+                let offsets2: [(f64, f64)] = [(0.0, 0.0), (3.0, 1.5), (0.8, 3.4), (-2.6, 2.0)]
+                let n = rng_int(mut rng, 2, 3)
+                for j in 0..n {
+                    let (dx, dy) = offsets2[(j % 4).to_u64()]
+                    let bx = x + dx - 1.5
+                    let by = y + dy - 1.5
+                    shapes.push("<circle cx=\"${fmt1(bx)}\" cy=\"${fmt1(by)}\" r=\"2.3\" fill=\"#d62828\"/><circle cx=\"${fmt1(bx - 0.7)}\" cy=\"${fmt1(by - 0.7)}\" r=\"0.7\" fill=\"#ff9b9b\"/>")
+                }
+            }
+        }
+    }
+    let bows: [(str, str, str)] = [("#c1121f", "#a10e1a", "#e5383b"), ("#c1121f", "#a10e1a", "#e5383b"), ("#c1121f", "#a10e1a", "#e5383b"), ("#d4a017", "#b8860b", "#f2c94c"), ("#b5179e", "#8f1279", "#e05ac4"), ("#e9ecef", "#ced4da", "#ffffff"), ("#1d4ed8", "#1e3a8a", "#60a5fa"), ("#7b2cbf", "#5a189a", "#9d4edd"), ("#2b9348", "#1e6f35", "#55a630")]
+    let (ribbon, shadow, knot) = bows[rng_int(mut rng, 0, 8).to_u64()]
+    let rad = bow_angle * std.f64.PI / 180.0
+    let bx = 50.0 + 40.0 * std.f64.cos(rad)
+    let by = 50.0 + 40.0 * std.f64.sin(rad)
+    let rot = std.f64.round(bow_angle - 90.0).to_i64()
+    shapes.push("<g transform=\"translate(${fmt1(bx)} ${fmt1(by)}) rotate($rot)\"><path d=\"M0 0 C-5 -8 -15 -8 -14 -1 C-13 4 -5 3 0 0 Z\" fill=\"$ribbon\"/><path d=\"M0 0 C5 -8 15 -8 14 -1 C13 4 5 3 0 0 Z\" fill=\"$ribbon\"/><path d=\"M-1 1 L-6 10 L-3 9.5 L-1.5 11 L1 2 Z\" fill=\"$shadow\"/><path d=\"M1 1 L6 10 L3 9.5 L1.5 11 L-1 2 Z\" fill=\"$shadow\"/><circle r=\"3\" fill=\"$knot\"/></g>")
+    let body = ""
+    for shape in shapes { body.push(shape) }
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">$body</svg>\n"
+}

@@ -1,0 +1,89 @@
+namespace blood_wishlist
+
+test "price parsing" {
+    assert match parse_price("$1,249.50") { .Ok { cents } => cents == 124950, _ => false }
+    assert match parse_price("25") { .Ok { cents } => cents == 2500, _ => false }
+    assert match parse_price(".99") { .Ok { cents } => cents == 99, _ => false }
+    assert match parse_price("24.") { .Ok { cents } => cents == 2400, _ => false }
+    assert match parse_price("") { .Blank => true, _ => false }
+    assert match parse_price("abc") { .Unreadable => true, _ => false }
+    assert match parse_price("1.234") { .Unreadable => true, _ => false }
+    assert money(2500) == "$25"
+    assert money(2499) == "$24.99"
+    assert money(5) == "$0.05"
+}
+
+test "dates round trip" {
+    let d = D { year: 2026, month: 12, day: 29 }
+    assert civil_from_days(days_from_civil(d)) == d
+    assert fmt_date(d) == "2026-12-29"
+    assert fmt_date_long(d) == "Dec 29, 2026"
+    assert diff_days(D { year: 2027, month: 1, day: 1 }, d) == 3
+    assert days_to_birthday(D { year: 1990, month: 1, day: 1 }, d) == 3
+    assert days_to_birthday(D { year: 1990, month: 2, day: 29 }, D { year: 2027, month: 2, day: 28 }) == 1
+    assert parse_date("2026-02-30") is .None
+    assert parse_date("2026-12-29") is .Some(_)
+}
+
+test "links" {
+    assert normalize_link2("amazon.com/kite") == .Some("https://amazon.com/kite")
+    assert normalize_link2("https://example.com:8080/x") == .Some("https://example.com:8080/x")
+    assert valid_web_host("shop.example.co.uk")
+    assert !valid_web_host("hello")
+    assert link_error(.Some("https://amazon.com/kite")) is .None
+    assert link_error(.Some("javascript:alert(1)")) is .Some(_)
+    assert host_of("https://www.example.com/a?b") == .Some("www.example.com")
+}
+
+test "base64url and hex" {
+    assert b64url_encode([104, 101, 108, 108, 111]) == "aGVsbG8"
+    assert b64url_decode("aGVsbG8") == .Some([104, 101, 108, 108, 111])
+    assert hex_encode([255, 16]) == "ff10"
+    assert hex_decode("ff10") == .Some([255, 16])
+    assert sha256_hex_str("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "totp rfc6238 vector" {
+    let secret = base32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") ?? []
+    assert totp_code(secret.view_of(), 59) == "287082"
+}
+
+test "esc and initials" {
+    assert esc("<b>&\"'") == "&lt;b&gt;&amp;&quot;&#39;"
+    assert initials("Dana Smith") == "DS"
+    assert initials("dana") == "D"
+    assert initials("") == "?"
+}
+
+test "url decode encode" {
+    assert url_decode("a+b%20c%26d") == "a b c&d"
+    assert url_encode("a b&c") == "a+b%26c"
+}
+
+test "parse multipart file part" {
+    let body: [u8] = "--BOUNDARY\r\nContent-Disposition: form-data; name=\"authenticity_token\"\r\n\r\nTOK123\r\n--BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"w.csv\"\r\nContent-Type: text/csv\r\n\r\nName,Price\nKettle,55\r\n--BOUNDARY--\r\n"
+    let parts = parse_multipart(body, "BOUNDARY")
+    assert parts.len() == 2
+    assert parts[0].name == "authenticity_token"
+    assert parts[0].filename is .None
+    assert (std.bytes.to_str(parts[0].data.view_of()) ?? "") == "TOK123"
+    assert parts[1].name == "file"
+    assert parts[1].filename == .Some("w.csv")
+    assert (std.bytes.to_str(parts[1].data.view_of()) ?? "") == "Name,Price\nKettle,55"
+}
+
+test "parse multipart token only" {
+    let body: [u8] = "--BOUNDARY\r\nContent-Disposition: form-data; name=\"authenticity_token\"\r\n\r\nTOK123\r\n--BOUNDARY--\r\n"
+    let parts = parse_multipart(body, "BOUNDARY")
+    assert parts.len() == 1
+    assert parts[0].name == "authenticity_token"
+    assert (std.bytes.to_str(parts[0].data.view_of()) ?? "") == "TOK123"
+}
+
+test "parse multipart file only" {
+    let body: [u8] = "--BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"w.csv\"\r\nContent-Type: text/csv\r\n\r\nName,Price\nKettle,55\n--BOUNDARY--\r\n"
+    let parts = parse_multipart(body, "BOUNDARY")
+    assert parts.len() == 1
+    assert parts[0].name == "file"
+    assert parts[0].filename == .Some("w.csv")
+}

@@ -1,0 +1,172 @@
+namespace blood_wishlist
+
+// Domain logic: wishes, purchases, gifts, tracking, CSV import, list
+// counts, and the daily jobs. Ports Wish, Purchase, Gift, WishStatus,
+// Tracking, WishImport, GiveDueGiftsJob and NudgeWishlistsJob.
+
+// ---------- wishes ----------
+
+pub struct Wish {
+    pub id: i64,
+    pub user_id: i64,
+    pub name: str,
+    pub price_cents: i64,
+    pub link: Option<str>,
+    pub quantity: i64,
+    pub changed_at: Option<i64>,
+    pub removed_at: Option<i64>,
+    pub position: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn wish_from_row(row: [bsqlite.OwnedVal]) -> Wish {
+    Wish {
+        id: v_int(row, 0), user_id: v_int(row, 1), name: v_text(row, 2),
+        price_cents: v_int(row, 3), link: v_opt_text(row, 4), quantity: v_int(row, 5),
+        changed_at: v_opt_int(row, 6), removed_at: v_opt_int(row, 7),
+        position: v_int(row, 8), created_at: v_int(row, 9), updated_at: v_int(row, 10),
+    }
+}
+
+const WISH_COLS: str = "id, user_id, name, price_cents, link, quantity, changed_at, removed_at, position, created_at, updated_at"
+
+pub fn wish_listed(w: Wish) -> bool { w.removed_at.is_none() }
+
+pub fn user_wishes(mut db: bsqlite.Database, user_id: i64) -> Vec<Wish> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${WISH_COLS} FROM wishes WHERE user_id = ?1 AND removed_at IS NULL ORDER BY position, created_at, id", [p_int(user_id)])? } catch { _ => return Vec.new<Wish>() }
+    let out = Vec.new<Wish>()
+    for row in rows { out.push(wish_from_row(row)) }
+    out
+}
+
+pub fn find_wish(mut db: bsqlite.Database, id: i64) -> Option<Wish> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${WISH_COLS} FROM wishes WHERE id = ?1", [p_int(id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(wish_from_row(rows[0])) }
+}
+
+pub fn find_owned_listed_wish(mut db: bsqlite.Database, user: User, id: i64) -> Option<Wish> needs { std.sys.Fs } {
+    match find_wish(mut db, id) {
+        .Some(w) if w.user_id == user.id && w.removed_at.is_none() => .Some(w),
+        _ => .None,
+    }
+}
+
+pub fn find_space_listed_wish(mut db: bsqlite.Database, space_id: i64, exclude_user_id: i64, id: i64) -> Option<Wish> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${WISH_COLS} FROM wishes WHERE id = ?1 AND user_id != ?2 AND removed_at IS NULL AND user_id IN (SELECT id FROM users WHERE space_id = ?3)", [p_int(id), p_int(exclude_user_id), p_int(space_id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(wish_from_row(rows[0])) }
+}
+
+pub fn find_space_wish(mut db: bsqlite.Database, space_id: i64, exclude_user_id: i64, id: i64) -> Option<Wish> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${WISH_COLS} FROM wishes WHERE id = ?1 AND user_id != ?2 AND user_id IN (SELECT id FROM users WHERE space_id = ?3)", [p_int(id), p_int(exclude_user_id), p_int(space_id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(wish_from_row(rows[0])) }
+}
+
+pub fn wish_purchases_exist(mut db: bsqlite.Database, wish_id: i64) -> bool needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT COUNT(*) FROM purchases WHERE wish_id = ?1", [p_int(wish_id)])? } catch { _ => return false }
+    !rows.is_empty() && v_int(rows[0], 0) > 0
+}
+
+pub fn wish_max_position(mut db: bsqlite.Database, user_id: i64) -> i64 needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT COALESCE(MAX(position), -1) FROM wishes WHERE user_id = ?1", [p_int(user_id)])? } catch { _ => return -1 }
+    if rows.is_empty() { -1 } else { v_int(rows[0], 0) }
+}
+
+// Validates a wish from form fields; returns (errors, normalized name, price_cents or -1 if unreadable/blank, link, quantity).
+pub struct WishInput {
+    pub errors: Vec<str>,
+    pub name: str,
+    pub price_cents: Option<i64>,
+    pub price_unreadable: bool,
+    pub link: Option<str>,
+    pub quantity: i64,
+}
+
+pub fn validate_wish(name_raw: str, price_raw: str, link_raw: str, quantity_raw: Option<str>) -> WishInput {
+    let errors = Vec.new<str>()
+    let name = squish(name_raw)
+    if name.is_empty() { errors.push("Name can't be blank") }
+    if name.len() > 200 { errors.push("Name is too long (maximum is 200 characters)") }
+    let price_read = parse_price(price_raw.trim())
+    let price_cents: Option<i64> = .None
+    let unreadable = false
+    match price_read {
+        .Blank => errors.push("Price can't be blank"),
+        .Unreadable => { unreadable = true; errors.push("Price should be a number, like 24.99") },
+        .Ok { cents: c } => {
+            if c < 0 { errors.push("Price must be greater than or equal to 0") }
+            if c >= 100_000_000 { errors.push("Price should be less than $1,000,000") }
+            price_cents = .Some(c)
+        }
+    }
+    let link = normalize_link2(link_raw)
+    if link is .Some(l) {
+        let l = l.clone()
+        if l.len() > 2000 { errors.push("Link is too long (maximum is 2000 characters)") }
+        if link_error(.Some(l)) is .Some(msg) { errors.push(msg) }
+    }
+    let quantity = match quantity_raw {
+        .Some(v) if !v.trim().is_empty() => parse_i64_safe(v.trim()) ?? 0,
+        _ => 1,
+    }
+    if quantity <= 0 { errors.push("Quantity must be greater than 0") }
+    if quantity > 99 { errors.push("Quantity must be less than or equal to 99") }
+    WishInput { errors, name, price_cents, price_unreadable: unreadable, link, quantity }
+}
+
+pub fn create_wish(mut db: bsqlite.Database, user: User, input: WishInput, now: i64) -> Option<i64> needs { std.sys.Fs } {
+    if !input.errors.is_empty() { return .None }
+    let _ = exec_p(mut db, "INSERT INTO wishes (user_id, name, price_cents, link, quantity, position, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        [p_int(user.id), p_text(input.name), p_int(input.price_cents ?? 0), p_opt_text(input.link), p_int(input.quantity), p_int(wish_max_position(mut db, user.id) + 1), p_int(now)]) ?? return .None
+    .Some(last_id(db))
+}
+
+pub fn update_wish(mut db: bsqlite.Database, wish: Wish, input: WishInput, now: i64) -> bool needs { std.sys.Fs } {
+    if !input.errors.is_empty() { return false }
+    let changed = wish.name != input.name || wish.price_cents != (input.price_cents ?? 0) || wish.link != input.link || wish.quantity != input.quantity
+    let changed_at: Option<i64> = if changed { .Some(now) } else { wish.changed_at }
+    let _ = exec_p(mut db, "UPDATE wishes SET name = ?1, price_cents = ?2, link = ?3, quantity = ?4, changed_at = ?5, updated_at = ?6 WHERE id = ?7",
+        [p_text(input.name), p_int(input.price_cents ?? 0), p_opt_text(input.link), p_int(input.quantity), p_opt_int(changed_at), p_int(now), p_int(wish.id)]) ?? return false
+    true
+}
+
+pub fn take_off_list(mut db: bsqlite.Database, wish: Wish, now: i64) needs { std.sys.Fs } {
+    if wish_purchases_exist(mut db, wish.id) {
+        exec_ignore(mut db, "UPDATE wishes SET removed_at = ?1, updated_at = ?1 WHERE id = ?2", [p_int(now), p_int(wish.id)])
+    } else {
+        exec_ignore(mut db, "DELETE FROM wishes WHERE id = ?1", [p_int(wish.id)])
+    }
+}
+
+pub fn wish_got(mut db: bsqlite.Database, wish: Wish, count: i64, now: i64) needs { std.sys.Fs } {
+    if !wish_listed(wish) {
+        if !wish_purchases_exist(mut db, wish.id) {
+            exec_ignore(mut db, "DELETE FROM wishes WHERE id = ?1", [p_int(wish.id)])
+        }
+        return
+    }
+    if count >= wish.quantity {
+        take_off_list(mut db, wish, now)
+    } else {
+        exec_ignore(mut db, "UPDATE wishes SET quantity = ?1, updated_at = ?2 WHERE id = ?3", [p_int(wish.quantity - count), p_int(now), p_int(wish.id)])
+        exec_ignore(mut db, "UPDATE purchases SET seen_quantity = MAX(seen_quantity - ?1, 1) WHERE wish_id = ?2 AND seen_quantity IS NOT NULL", [p_int(count), p_int(wish.id)])
+    }
+}
+
+pub fn arrange_wishes(mut db: bsqlite.Database, user: User, ids: Vec<i64>) needs { std.sys.Fs } {
+    let wishes = user_wishes(mut db, user.id)
+    let chosen = Vec.new<i64>()
+    for id in ids {
+        for w in wishes {
+            if w.id == id && !chosen.contains(id) { chosen.push(id) }
+        }
+    }
+    for w in wishes {
+        if !chosen.contains(w.id) { chosen.push(w.id) }
+    }
+    let index: i64 = 0
+    for id in chosen {
+        exec_ignore(mut db, "UPDATE wishes SET position = ?1 WHERE id = ?2", [p_int(index), p_int(id)])
+        index += 1
+    }
+}

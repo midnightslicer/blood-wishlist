@@ -1,0 +1,134 @@
+namespace blood_wishlist
+
+// Outgoing mail: SMTP over a plain TCP connection (EHLO, optional
+// AUTH PLAIN, MAIL/RCPT/DATA) when an SMTP host is configured and TLS
+// is not required; otherwise, in development, a `.eml` file under
+// storage/development_mail/ (the letter_opener equivalent). Implicit-TLS
+// (465) servers are not spoken to until a TLS client layer is wired in;
+// those sends fall back to .eml in development and report failure in
+// production rather than failing silently.
+
+pub fn app_base_url(mut db: bsqlite.Database, secret: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    match app_url(mut db, secret) { .Some(u) => u, .None => "http://localhost:4200" }
+}
+
+pub fn send_mail(mut db: bsqlite.Database, secret: str, to: str, subject: str, html_body: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let host = setting_env(mut db, secret, "smtp_host")
+    let tls_required = smtp_tls_flag(mut db, secret) || smtp_port(mut db, secret) == 465
+    if host is .Some(h) && !tls_required {
+        if smtp_send(h, smtp_port(mut db, secret), setting_env(mut db, secret, "smtp_user"), smtp_password(mut db, secret), mail_from(mut db, secret), to, subject, html_body) {
+            return true
+        }
+    }
+    if std.sys.Env.var("BLOOD_ENV") == .Some("development") || std.sys.Env.var("BLOOD_DEV") == .Some("1") {
+        write_eml(to, subject, html_body)
+    } else {
+        false
+    }
+}
+
+fn write_eml(to: str, subject: str, html_body: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try { std.sys.Fs.make_dir_all("storage/development_mail")? } catch { _ => () }
+    let name = "storage/development_mail/${unix_now()}.eml"
+    let content = "To: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${html_body}"
+    try { std.sys.write_text(name, content)? } catch { _ => return false }
+    true
+}
+
+fn smtp_read_line(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } {
+    let buf = Vec.new<u8>()
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = try { std.sys.Net.recv_upto(fd, mut chunk, 1)? } catch { _ => return .None }
+        if n == 0 { return .None }
+        for b in chunk.view_of() { buf.push(b) }
+        if buf.len() >= 1 && buf[buf.len() - 1] == 10 { break }
+    }
+    let text = ""
+    for b in buf { text.push_char(char_of_byte(b)) }
+    .Some(text)
+}
+
+fn smtp_cmd(fd: std.os.Fd, line: str) -> Option<str> needs { std.sys.Net } {
+    try { std.sys.Net.send(fd, str_bytes("${line}\r\n"))? } catch { _ => return .None }
+    smtp_read_line(fd)
+}
+
+fn smtp_ok(resp: Option<str>, codes: Vec<i64>) -> bool {
+    match resp {
+        .Some(r) if r.len() >= 3 => {
+            let code = parse_i64_safe(r[0..3].clone()) ?? return false
+            for c in codes { if c == code { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn smtp_send(host: str, port: i64, user: Option<str>, password: Option<str>, from: str, to: str, subject: str, html_body: str) -> bool needs { std.sys.Net, std.sys.Dns } {
+    let addrs = try { std.sys.Dns.resolve(host)? } catch { _ => return false }
+    if addrs.is_empty() { return false }
+    let octets = addrs[0].split(".")
+    if octets.len() != 4 { return false }
+    let o0 = parse_u64_safe(octets[0].clone()) ?? return false
+    let o1 = parse_u64_safe(octets[1].clone()) ?? return false
+    let o2 = parse_u64_safe(octets[2].clone()) ?? return false
+    let o3 = parse_u64_safe(octets[3].clone()) ?? return false
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: (o0 << 24 | o1 << 16 | o2 << 8 | o3).to_u32() }, port: port.to_u16() }
+    let fd = try { std.sys.Net.connect(addr, .None)? } catch { _ => return false }
+    defer { try { std.sys.Net.close(move fd)? } catch { _ => () } }
+    if !smtp_ok(smtp_read_line(fd), [220]) { return false }
+    if !smtp_ok(smtp_cmd(fd, "EHLO wishlist"), [250]) { return false }
+    if user is .Some(u) {
+        let pass = match password { .Some(p) => p, .None => "" }
+        let cred = base64_encode_std(str_bytes("${u}\0${pass}"))
+        if !smtp_ok(smtp_cmd(fd, "AUTH PLAIN ${cred}"), [235]) { return false }
+    }
+    if !smtp_ok(smtp_cmd(fd, "MAIL FROM:<${from}>"), [250]) { return false }
+    if !smtp_ok(smtp_cmd(fd, "RCPT TO:<${to}>"), [250, 251]) { return false }
+    if !smtp_ok(smtp_cmd(fd, "DATA"), [354]) { return false }
+    let data = "From: ${from}\r\nTo: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${html_body}\r\n.\r\n"
+    try { std.sys.Net.send(fd, str_bytes(data))? } catch { _ => return false }
+    if !smtp_ok(smtp_read_line(fd), [250]) { return false }
+    let _ = smtp_cmd(fd, "QUIT")
+    true
+}
+
+pub fn mail_button(url: str, label: str) -> str {
+    "<p><a class=\"btn btn-primary\" href=\"${esc(url)}\">${esc(label)}</a></p>"
+}
+
+pub fn mail_sign_in_link(mut db: bsqlite.Database, secret: str, user: User, token: str, code: Option<str>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let url = "${app_base_url(mut db, secret)}/users/sign_in_link?token=${url_encode(token)}"
+    let code_html = match code {
+        .Some(c) => "<p>Signing in on a different phone or computer? Type this code there instead: <strong>${esc(c)}</strong></p>",
+        .None => "",
+    }
+    let body = "<h1>Sign in to ${esc(app_name(mut db, secret))}</h1><p>Tap the button below to sign in. No password needed.</p>${mail_button(url, "Sign in to ${app_name(mut db, secret)}")}<p>Or paste this link into your browser: ${esc(url)}</p>${code_html}<p>The link and code work once, for the next 20 minutes.</p><p>Didn't ask to sign in? You can ignore this email. Nobody can sign in without it.</p>"
+    send_mail(mut db, secret, user.email.clone(), "Your sign-in link for ${app_name(mut db, secret)}", body)
+}
+
+pub fn mail_password_reset(mut db: bsqlite.Database, secret: str, user: User, token: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let url = "${app_base_url(mut db, secret)}/users/password/edit?reset_password_token=${url_encode(token)}"
+    let body = "<h1>Choose a new password</h1><p>Someone asked to reset the password for ${esc(user.email)} on ${esc(app_name(mut db, secret))}. If that was you, choose a new one here:</p>${mail_button(url, "Choose a new password")}<p>The link works once, for the next 6 hours.</p><p>Didn't ask for this? Ignore this email and your password stays the same.</p>"
+    send_mail(mut db, secret, user.email.clone(), "Choose a new password for ${app_name(mut db, secret)}", body)
+}
+
+pub fn mail_invitation(mut db: bsqlite.Database, secret: str, space: Space, inviter_name: str, email: Option<str>, raw_token: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let to = email ?? return false
+    let url = "${app_base_url(mut db, secret)}/invitations/${url_encode(raw_token)}"
+    let body = "<h1>You're invited to ${esc(space.name)}</h1><p>${esc(inviter_name)} invited you to join ${esc(space.name)} on ${esc(app_name(mut db, secret))}.</p>${mail_button(url, "Join ${esc(space.name)}")}<p>Or paste this link into your browser: ${esc(url)}</p><p>The invitation works once and lasts a week.</p>"
+    send_mail(mut db, secret, to, "You're invited to ${space.name} on ${app_name(mut db, secret)}", body)
+}
+
+pub fn mail_email_change(mut db: bsqlite.Database, secret: str, user: User, new_email: str, token: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let url = "${app_base_url(mut db, secret)}/users/email_change?token=${url_encode(token)}"
+    let body = "<h1>Confirm your new email</h1><p>Someone signed in to ${esc(app_name(mut db, secret))} as ${esc(user.email)} asked to change that account's email to ${esc(new_email)}. If that was you, open this link to finish:</p>${mail_button(url, "Confirm my new email")}<p>The link works once, for the next 24 hours.</p><p>Didn't ask for this? Ignore this email and nothing changes.</p>"
+    send_mail(mut db, secret, new_email.clone(), "Confirm your new email for ${app_name(mut db, secret)}", body)
+}
+
+pub fn mail_nudge(mut db: bsqlite.Database, secret: str, user: User, occasion: str, date: D) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let what = if occasion == "christmas" { "Christmas" } else { "your birthday" }
+    let body = "<h1>Time to freshen up your list</h1><p>Hi ${esc(user.display_name)}, ${what} is coming up on ${fmt_date_long(date)}. Take a look at your list and add anything new.</p>${mail_button("${app_base_url(mut db, secret)}/wishes", "See my list")}<p>Nothing here says anything about what's been bought.</p>"
+    send_mail(mut db, secret, user.email.clone(), "Time to freshen up your list for ${what}", body)
+}

@@ -1,0 +1,36 @@
+{
+  "blood-development-512-wishes": {
+    "GET /people/2": {
+      "median_ms": 8.57,
+      "p95_ms": 8.863,
+      "bytes": 1658055
+    },
+    "GET /": {
+      "median_ms": 1.179,
+      "p95_ms": 1.357,
+      "bytes": 16091
+    },
+    "GET /wishes": {
+      "median_ms": 0.967,
+      "p95_ms": 1.074,
+      "bytes": 94227
+    }
+  },
+  "rails-development-512-wishes": {
+    "GET /people/2": {
+      "median_ms": 143.389,
+      "p95_ms": 167.931,
+      "bytes": 1803487
+    },
+    "GET /": {
+      "median_ms": 6.73,
+      "p95_ms": 19.655,
+      "bytes": 17180
+    },
+    "GET /wishes": {
+      "median_ms": 11.596,
+      "p95_ms": 13.671,
+      "bytes": 101121
+    }
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "blood-development": {
+    "/": {
+      "status": 200,
+      "bytes": 16088,
+      "ms": 1.404
+    },
+    "/wishes": {
+      "status": 200,
+      "bytes": 94227,
+      "ms": 1.242
+    },
+    "/people/2": {
+      "status": 200,
+      "bytes": 41439,
+      "ms": 1.19
+    },
+    "/shopping": {
+      "status": 200,
+      "bytes": 53345,
+      "ms": 1.283
+    },
+    "/account": {
+      "status": 200,
+      "bytes": 21119,
+      "ms": 0.856
+    },
+    "/users/sign_in/password": {
+      "status": 200,
+      "bytes": 3678,
+      "ms": 0.928
+    },
+    "/assets/application.css": {
+      "status": 200,
+      "bytes": 28089,
+      "ms": 0.813
+    },
+    "POST /wishes (create)": {
+      "status": 303,
+      "ms": 0.951,
+      "visible_after": true
+    }
+  },
+  "rails-development": {
+    "/": {
+      "status": 200,
+      "bytes": 18122,
+      "ms": 27.853
+    },
+    "/wishes": {
+      "status": 200,
+      "bytes": 101121,
+      "ms": 22.62
+    },
+    "/people/2": {
+      "status": 200,
+      "bytes": 45371,
+      "ms": 28.82
+    },
+    "/shopping": {
+      "status": 200,
+      "bytes": 58712,
+      "ms": 18.816
+    },
+    "/account": {
+      "status": 200,
+      "bytes": 29568,
+      "ms": 15.705
+    },
+    "/users/sign_in/password": {
+      "status": 200,
+      "bytes": 5009,
+      "ms": 5.304
+    },
+    "POST /wishes (create)": {
+      "status": 302,
+      "ms": 4.959,
+      "visible_after": true
+    }
+  }
+}

@@ -34,7 +34,7 @@ fn dispatch(mut ctx: Ctx, mut req: http.Request, pairs: Vec<(str, str)>, parts: 
         match req.route_id() {
         0u32 => http.Response.text(200u16, "ok"),
         1u32 => serve_asset(mut ctx, (req.param(0u64) ?? "")),
-        2u32 => serve_file("assets/images/christmas/${(req.param(0u64) ?? "")}", "image/svg+xml", "public, max-age=3600"),
+        2u32 => serve_christmas((req.param(0u64) ?? "")),
         3u32 => serve_public("icon.png"),
         4u32 => serve_public("icon.svg"),
         5u32 => serve_public("apple-touch-icon.png"),

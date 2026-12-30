@@ -19,6 +19,16 @@ fn serve_asset(mut ctx: Ctx, name: str) -> http.Response needs { std.sys.Fs } {
     }
 }
 
+fn serve_christmas(name: str) -> http.Response needs { std.sys.Fs } {
+    // Allowlist, like serve_asset: never interpolate a raw route
+    // parameter into a path (dot segments would escape the folder).
+    if name == "pattern.svg" || name == "wire.svg" {
+        serve_file("assets/images/christmas/${name}", "image/svg+xml", "public, max-age=3600")
+    } else {
+        http.Response.status(404u16).with_added_header("Cache-Control", "no-store")
+    }
+}
+
 fn serve_public(name: str) -> http.Response needs { std.sys.Fs } {
     if name == "icon.png" { serve_file("public/icon.png", "image/png", "public, max-age=3600") }
     else if name == "icon.svg" { serve_file("public/icon.svg", "image/svg+xml", "public, max-age=3600") }

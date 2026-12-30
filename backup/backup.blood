@@ -62,7 +62,7 @@ pub fn backup_restore(mut db: bsqlite.Database, secret: str, data: [u8], replace
     let integrity = try { let _ = exec0_fail(mut check, "PRAGMA integrity_check")?; true } catch { _ => false }
     close_db(move check)
     if !integrity { return BackupResult { ok: false, message: "The database in that backup is damaged." } }
-    let final_tmp = tmp
+    let final_tmp = tmp.clone()
     let probe = try { open_db(tmp)? } catch { _ => return BackupResult { ok: false, message: "The database in that backup is damaged." } }
     if is_rails_db(mut probe) {
         let converted = "storage/restore-converted-${unix_now()}.sqlite3"

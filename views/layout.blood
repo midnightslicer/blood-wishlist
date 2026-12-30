@@ -1,0 +1,185 @@
+namespace blood_wishlist
+
+// HTML views: layout, nav, forms, and shared bits. Markup
+// follows the Rails ERB views (same classes, structure and
+// copy); forms post with a hidden `_method` and
+// `authenticity_token`, which the server honors.
+
+pub fn form_open_enctype(action: str, csrf: str) -> str {
+    "<form enctype=\"multipart/form-data\" method=\"post\" action=\"${esc(action)}\">\n    <input type=\"hidden\" name=\"authenticity_token\" value=\"${esc(csrf)}\">"
+}
+
+pub fn form_open(action: str, method: str, csrf: str) -> str {
+    let m = if method == "get" { "get" } else { "post" }
+    let hidden = if m == "post" { "<input type=\"hidden\" name=\"authenticity_token\" value=\"${esc(csrf)}\">" } else { "" }
+    let override = if m == "post" && method != "post" { "<input type=\"hidden\" name=\"_method\" value=\"${method}\">" } else { "" }
+    "<form method=\"${m}\" action=\"${esc(action)}\">${hidden}${override}"
+}
+
+pub fn form_errors(errors: Vec<str>) -> str {
+    if errors.is_empty() { return "" }
+    let out = "<div class=\"flash-alert\" role=\"alert\"><ul>"
+    for e in errors { out.push("<li>${esc(e)}</li>") }
+    out.push("</ul></div>")
+    out
+}
+
+pub fn birthday_hint(mut db: bsqlite.Database, user: User) -> str needs { std.sys.Fs, std.sys.Clock } {
+    match user.birthday {
+        .Some(b) => {
+            let days = days_to_birthday(b, today())
+            if days > 45 { "" } else {
+                let text = if days == 0 { "Birthday today!" } else if days == 1 { "Birthday tomorrow" } else { "Birthday in ${days} days" }
+                "<span class=\"birthday-hint\">${icon("cake")}${esc(text)}</span>"
+            }
+        }
+        .None => "",
+    }
+}
+
+pub fn avatar(mut db: bsqlite.Database, user: User, css_class: str, public: bool, christmas: bool) -> str needs { std.sys.Fs } {
+    let style = "--user-color: ${esc(user.color)}; --user-fg: ${contrast_color(user.color.clone())}"
+    let wreath_style = if christmas && !public && user.id != 0 { "; --wreath: url('/wreaths/1/${user.id}.svg')" } else { "" }
+    let content = if public {
+        initials(user.display_name.clone())
+    } else {
+        match photo_version_for(mut db, user.id) {
+            .Some(v) => "<img class=\"person-photo\" src=\"/photos/${user.id}/${esc(v)}\" alt=\"\" loading=\"lazy\" decoding=\"async\">",
+            .None => initials(user.display_name.clone()),
+        }
+    }
+    "<span class=\"${css_class}\" aria-hidden=\"true\" style=\"${style}${wreath_style}\">${content}</span>"
+}
+
+pub fn wish_meta(w: Wish) -> str {
+    let qty = if w.quantity > 1 { "<span class=\"wish-qty\">× ${w.quantity}</span>" } else { "" }
+    let link_html = match w.link {
+        .Some(l) => "<a class=\"wish-link\" href=\"${esc(l)}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">${icon("link")}<span>${esc(link_host_of(l.clone()))}</span></a>",
+        .None => "",
+    }
+    "<div class=\"wish-meta\"><span class=\"wish-price\">${money(w.price_cents)}</span>${qty}${link_html}</div>"
+}
+
+pub fn people_options(first_label: str, first_value: str, people: Vec<User>) -> str {
+    let out = "<option value=\"${esc(first_value)}\">${esc(first_label)}</option>"
+    for p in people { out.push("<option value=\"${p.id}\">${esc(p.display_name)}</option>") }
+    out.push("<option value=\"name\">Someone else…</option>")
+    out
+}
+
+pub fn layout(mut db: bsqlite.Database, secret: str, user: Option<User>, path: str, csrf: str, title: str, notice: Option<str>, alert: Option<str>, body: str, changelog_button: bool, head_extra: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let christmas = christmas_mode(mut db, secret)
+    let name = app_name(mut db, secret)
+    let surface_light = match user { .Some(u) => theme_surface(u.color.clone(), false), .None => "#ffffff" }
+    let surface_dark = match user { .Some(u) => theme_surface(u.color.clone(), true), .None => "#171d26" }
+    let theme_block = match user {
+        .Some(u) => "<style id=\"theme-tokens\" data-turbo-track=\"dynamic\">${theme_css(u.color.clone())}</style>",
+        .None => "",
+    }
+    let lights = if christmas {
+        let spans = ""
+        for _i in 0..96 { spans.push("<span></span>") }
+        "<div class=\"xmas-lights\" aria-hidden=\"true\">${spans}</div>"
+    } else { "" }
+    let flash_html = ""
+    if notice is .Some(n) { flash_html.push(flash_message(n, "notice")) }
+    if alert is .Some(a) { flash_html.push(flash_message(a, "alert")) }
+    let nav = if user is .Some(u) {
+        let space_name = match find_space(mut db, u.space_id) { .Some(s) => s.name, .None => "" }
+        let home_current = path == "/" || path.starts_with("/people")
+        let list_current = path.starts_with("/wishes")
+        let shop_current = path.starts_with("/shopping")
+        let admin_link = if u.admin { "<a href=\"/admin\">${icon_labeled("shield", "Admin")}</a>" } else { "" }
+        "<a class=\"nav-brand\" href=\"/\" title=\"Everyone's lists\" ${if home_current { "aria-current=\"page\"" } else { "" }}>${icon("gift")}<span>${esc(name)}</span></a>
+        <div class=\"nav-links\">
+          <a href=\"/\" ${if home_current { "aria-current=\"page\"" } else { "" }}>Users Everyone</a>
+          <a href=\"/wishes\" ${if list_current { "aria-current=\"page\"" } else { "" }}>${icon_labeled("gift", "My list")}</a>
+          <a href=\"/shopping\" ${if shop_current { "aria-current=\"page\"" } else { "" }}>${icon_labeled("shopping_bag", "Shopping")}</a>
+        </div>
+        <div class=\"nav-user\">
+          <details class=\"user-menu\" data-controller=\"menu\" data-action=\"pointerdown@document->menu#outside keydown.esc@document->menu#close turbo:before-cache@document->menu#reset\">
+            <summary class=\"user-menu-button\" title=\"${esc(u.display_name)}\" ${if path.starts_with("/account") || path.starts_with("/admin") { "aria-current=\"page\"" } else { "" }}>
+              ${avatar(mut db, u, "person-avatar nav-avatar", false, christmas)}
+              <span class=\"visually-hidden\">Account menu for ${esc(u.display_name)}</span>
+              ${icon("chevron_down")}
+            </summary>
+            <div class=\"user-menu-panel\">
+              <div class=\"user-menu-header\"><strong>${esc(u.display_name)}</strong><small>${esc(space_name)}</small></div>
+              <a href=\"/account\">${icon_labeled("user", "Your account")}</a>
+              ${admin_link}
+              ${form_open("/users/sign_out", "delete", csrf)}<button type=\"submit\">${icon_labeled("log_out", "Sign out")}</button></form>
+            </div>
+          </details>
+        </div>"
+    } else {
+        "<a class=\"nav-brand\" href=\"/users/sign_in\">${icon("gift")}<span>${esc(name)}</span></a>"
+    }
+    let tab_bar = if user is .Some(_u) {
+        let home_current = path == "/" || path.starts_with("/people")
+        let list_current = path.starts_with("/wishes")
+        let shop_current = path.starts_with("/shopping")
+        "<nav class=\"tab-bar\" aria-label=\"Pages\" data-controller=\"tab-bar\">
+          <a class=\"tab-bar-link\" href=\"/\" ${if home_current { "aria-current=\"page\"" } else { "" }}><span class=\"tab-bar-icon\">${icon("users")}</span><span class=\"tab-bar-label\">Everyone</span></a>
+          <a class=\"tab-bar-link\" href=\"/wishes\" ${if list_current { "aria-current=\"page\"" } else { "" }}><span class=\"tab-bar-icon\">${icon("gift")}</span><span class=\"tab-bar-label\">My list</span></a>
+          <a class=\"tab-bar-link\" href=\"/shopping\" ${if shop_current { "aria-current=\"page\"" } else { "" }}><span class=\"tab-bar-icon\">${icon("shopping_bag")}</span><span class=\"tab-bar-label\">Shopping</span></a>
+        </nav>"
+    } else { "" }
+    let unseen = match user { .Some(u) => match u.last_seen_version { .Some(v) => v != "1.0", .None => true }, .None => false }
+    let changelog = if user.is_some() && (changelog_button || unseen) {
+        "<dialog id=\"changelog\" class=\"changelog-dialog\" aria-labelledby=\"changelog_title\" data-controller=\"changelog\" data-changelog-auto-value=\"${unseen}\" data-changelog-url-value=\"/account/changelog/seen\" data-action=\"close->changelog#closed click->changelog#backdrop click@window->changelog#openFrom\">
+          <h2 id=\"changelog_title\">${icon("sparkles")}What's new</h2>
+          <div class=\"changelog-body\">${changelog_body()}</div>
+          <form method=\"dialog\" class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\" autofocus>${icon_labeled("check", "Got it")}</button></form>
+        </dialog>"
+    } else { "" }
+    let snow = if christmas { "<div class=\"snow\" id=\"snow\" data-controller=\"snow\" data-turbo-permanent aria-hidden=\"true\"></div>" } else { "" }
+    let signed_in_attr = if user.is_some() { " data-signed-in" } else { "" }
+    let body_class = if christmas { " class=\"christmas\"" } else { "" }
+    "<!DOCTYPE html>
+<html>
+  <head>
+    <title>${esc(title)} · ${esc(name)}</title>
+    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">
+    <meta name=\"application-name\" content=\"${esc(name)}\">
+    <meta name=\"theme-color\" content=\"${surface_light}\" media=\"(prefers-color-scheme: light)\">
+    <meta name=\"theme-color\" content=\"${surface_dark}\" media=\"(prefers-color-scheme: dark)\">
+    <meta name=\"robots\" content=\"noindex, nofollow\">
+    <meta name=\"referrer\" content=\"same-origin\">
+    <meta name=\"csrf-param\" content=\"authenticity_token\">
+    <meta name=\"csrf-token\" content=\"${esc(csrf)}\">
+    <link rel=\"icon\" href=\"/icon.png\" type=\"image/png\">
+    <link rel=\"icon\" href=\"/icon.svg\" type=\"image/svg+xml\">
+    <link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">
+    <link rel=\"stylesheet\" href=\"/assets/hearth.css\" data-turbo-track=\"reload\">
+    <link rel=\"stylesheet\" href=\"/assets/application.css\" data-turbo-track=\"reload\">
+    <link rel=\"stylesheet\" href=\"/assets/hearth_auth.css\" data-turbo-track=\"reload\">
+    ${theme_block}
+    ${head_extra}
+    <script type=\"module\" src=\"/assets/application.js\" data-turbo-track=\"reload\"></script>
+  </head>
+  <body${signed_in_attr}${body_class}>
+    <nav class=\"nav\">
+      <div class=\"nav-inner\">
+        ${nav}
+      </div>
+      ${lights}
+    </nav>
+    <div class=\"overlay-stack\">
+      <div class=\"flash-stack\" id=\"flash\">${flash_html}</div>
+    </div>
+    <main class=\"container\">
+      ${body}
+    </main>
+    ${tab_bar}
+    ${changelog}
+    ${snow}
+  </body>
+</html>"
+}
+
+pub fn changelog_body() -> str {
+    "<section class=\"changelog-release\">
+      <h3>Version 1.0</h3>
+      <ul><li>Wishlists is here: lists, shopping, gifts and invitations.</li></ul>
+    </section>"
+}

@@ -1,0 +1,52 @@
+namespace blood_wishlist
+
+// Handlers: joining through an invitation link.
+
+fn handle_invitation_show(mut ctx: Ctx, token: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    match find_invitation_by_raw(mut ctx.db, token) {
+        .Some(inv) if invitation_pending(inv, ctx.now) => {
+            if ctx.user is .Some(u) {
+                let body = "<h1>Invitation</h1><div class=\"form-card\"><p>You're signed in as ${esc(u.display_name)}. Wishlists keeps everyone in one space, so sign out first, then open this link again to make your own account.</p><p class=\"devise-links\"><a href=\"/users/sign_out\">Sign out</a></p></div>"
+                return html_page(mut ctx, "Invitation", body, false)
+            }
+            if inv.email is .Some(e) && find_user_by_email(mut ctx.db, e).is_some() {
+                let body = "<h1>Invitation</h1><div class=\"form-card\"><p>That invitation went to an address that already has an account here. Sign in, then open this link again.</p><p class=\"devise-links\"><a href=\"/users/sign_in\">Sign in</a></p></div>"
+                return html_page(mut ctx, "Invitation", body, false)
+            }
+            html_page(mut ctx, "Join", invitation_join_view(mut ctx.db, ctx.secret, inv, ctx.csrf, Vec.new<str>(), token), false)
+        }
+        _ => html_page_status(mut ctx, 404u16, "Invitation", invitation_invalid_view("That invitation link doesn't work any more. Ask whoever sent it for a new one.")),
+    }
+}
+
+fn handle_invitation_join(mut ctx: Ctx, token: str, mut req: http.Request, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if ctx.user.is_some() { return redirect("/invitations/${token}") }
+    let inv = match find_invitation_by_raw(mut ctx.db, token) {
+        .Some(i) if invitation_pending(i, ctx.now) => i,
+        _ => return html_page_status(mut ctx, 404u16, "Invitation", invitation_invalid_view("That invitation link doesn't work any more. Ask whoever sent it for a new one.")),
+    }
+    let (errors, name, email, password, mode) = signup_validate(mut ctx.db, ctx.secret, pairs, inv.email)
+    let reg: Option<VerifiedRegistration> = .None
+    if errors.is_empty() {
+        match signup_passkey(mut ctx, mut req, pairs) {
+            .Some(.Some(r)) => reg = .Some(r),
+            .Some(.None) => errors.push("The passkey couldn't be set up. Try again, or choose a password instead."),
+            .None => (),
+        }
+    }
+    if !errors.is_empty() {
+        return html_page_status(mut ctx, 422u16, "Join", invitation_join_view(mut ctx.db, ctx.secret, inv, ctx.csrf, errors, token))
+    }
+    if !accept_invitation(mut ctx.db, inv, ctx.now) {
+        return html_page_status(mut ctx, 422u16, "Join", invitation_join_view(mut ctx.db, ctx.secret, inv, ctx.csrf, vec_str(["That invitation was just used. Ask for a new one."]), token))
+    }
+    let pw: Option<str> = if mode == "email" && email_enabled(mut ctx.db, ctx.secret) { .None } else if reg.is_some() { .None } else { .Some(password.clone()) }
+    match create_account_user(mut ctx, inv.space_id, name, email, pw, inv.organizer, false, signup_color(mut ctx.db, pairs, .Some(inv.space_id))) {
+        .Some(u) => {
+            if reg is .Some(r) { attach_signup_passkey(mut ctx, u.clone(), r, req.header("user-agent") ?? "") }
+            flash_notice(mut ctx, "Welcome to ${match find_space(mut ctx.db, inv.space_id) { .Some(s) => s.name.clone(), .None => "your space" }}!")
+            sign_in_user_to(mut ctx, u, false, "/wishes")
+        }
+        .None => { flash_alert(mut ctx, "That email already has an account here."); redirect("/invitations/${token}") }
+    }
+}

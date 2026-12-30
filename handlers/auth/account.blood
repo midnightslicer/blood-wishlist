@@ -1,0 +1,198 @@
+namespace blood_wishlist
+
+// Handlers: the account page (profile, email, password,
+// two-step verification, recovery codes).
+
+fn account_page(mut ctx: Ctx, user: User, errors: Vec<str>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let passkeys = user_passkeys(mut ctx.db, user.id)
+    let pending = session_get(mut ctx.db, ctx.token, "pending_otp_secret")
+    let qr = ""
+    if pending is .Some(secret_text) {
+        qr = qr_code_svg("otpauth://totp/${url_encode(app_name(mut ctx.db, ctx.secret))}:${url_encode(user.email)}?secret=${secret_text}&issuer=${url_encode(app_name(mut ctx.db, ctx.secret))}&algorithm=SHA1&digits=6&period=30")
+    }
+    let recovery = Vec.new<str>()
+    if session_get(mut ctx.db, ctx.token, "new_recovery_codes") is .Some(joined) {
+        for c in joined.split(",") { if !c.trim().is_empty() { recovery.push(c.clone()) } }
+    }
+    session_set(mut ctx.db, ctx.token, "new_recovery_codes", .None, ctx.now)
+    let view = account_view(mut ctx.db, ctx.secret, user, ctx.csrf, errors, passkeys, qr, pending, recovery, ctx.host.clone(), ctx.now)
+    if pending.is_some() || !recovery.is_empty() { html_page_nocache(mut ctx, "Your account", view, true) } else { html_page(mut ctx, "Your account", view, true) }
+}
+
+fn handle_account(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    account_page(mut ctx, user, Vec.new<str>())
+}
+
+fn handle_profile_update(mut ctx: Ctx, pairs: [(str, str)], parts: Vec<Part>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let name = squish(form_get_or(pairs, "user[display_name]", ""))
+    let custom_color = squish(form_get_or(pairs, "user[custom_color]", ""))
+    let color = if !custom_color.is_empty() && valid_color(custom_color) { normalize_color(custom_color) } else { normalize_color(form_get_or(pairs, "user[color]", user.color)) }
+    let birthday_raw = squish(form_get_or(pairs, "user[birthday]", ""))
+    let birthday: Option<D> = if birthday_raw.is_empty() { .None } else { parse_date(birthday_raw) }
+    if name.is_empty() {
+        return html_page_status(mut ctx, 422u16, "Your account", account_view(mut ctx.db, ctx.secret, user, ctx.csrf, vec_str(["Name can't be blank."]), user_passkeys(mut ctx.db, user.id), "", session_get(mut ctx.db, ctx.token, "pending_otp_secret"), Vec.new<str>(), ctx.host.clone(), ctx.now))
+    }
+    update_user_profile(mut ctx.db, user, name, color, birthday, ctx.now)
+    let uploaded = false
+    for part in parts {
+        if part.name == "user[avatar]" && part.filename is .Some(_) && !part.data.is_empty() && part.data.len() <= 2_097_152 && (part.content_type == "image/jpeg" || part.content_type == "image/png" || part.content_type == "image/webp") {
+            if save_photo(mut ctx.db, user.id, part.content_type.clone(), part.data.clone(), ctx.now).is_some() { uploaded = true }
+        }
+    }
+    if !uploaded && form_get_or(pairs, "user[remove_avatar]", "") == "1" { delete_photo(mut ctx.db, user.id) }
+    flash_notice(mut ctx, "Profile saved.")
+    redirect("/account")
+}
+
+fn handle_changelog_seen(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return http.Response.status(401u16) }
+    exec_ignore(mut ctx.db, "UPDATE users SET last_seen_version = '1.0' WHERE id = ?1", [p_int(user.id)])
+    http.Response.status(204u16)
+}
+
+fn handle_account_email(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let new_email = to_lower_ascii(squish(form_get_or(pairs, "email", "")))
+    if !valid_email(new_email) {
+        flash_alert(mut ctx, "That email doesn't look right.")
+        return redirect("/account")
+    }
+    if user_password_set(user) {
+        if !verify_password(form_get_or(pairs, "current_password", ""), user.password_hash) {
+            flash_alert(mut ctx, "Current password is wrong.")
+            return redirect("/account")
+        }
+    }
+    if new_email == user.email {
+        flash_alert(mut ctx, "That's already your email.")
+        return redirect("/account")
+    }
+    if find_user_by_email(mut ctx.db, new_email).is_some() {
+        flash_alert(mut ctx, "That email already has an account here.")
+        return redirect("/account")
+    }
+    if email_enabled(mut ctx.db, ctx.secret) {
+        let token = email_change_token(ctx.secret, user, new_email, ctx.now)
+        if mail_email_change(mut ctx.db, ctx.secret, user, new_email, token) {
+            flash_notice(mut ctx, "We've emailed a link to ${new_email}. Your email changes when you open it.")
+        } else {
+            flash_alert(mut ctx, "Couldn't send the confirmation email. Try again.")
+        }
+    } else {
+        change_user_email(mut ctx.db, user, new_email, ctx.now)
+        flash_notice(mut ctx, "Your email is now ${new_email}.")
+    }
+    redirect("/account")
+}
+
+fn handle_account_password(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let password = form_get_or(pairs, "password", form_get_or(pairs, "user[password]", ""))
+    let confirmation = form_get_or(pairs, "password_confirmation", form_get_or(pairs, "user[password_confirmation]", ""))
+    if user_password_set(user) && !verify_password(form_get_or(pairs, "current_password", ""), user.password_hash) {
+        flash_alert(mut ctx, "Current password is wrong.")
+        return redirect("/account")
+    }
+    let errors = password_errors(password, confirmation)
+    if !errors.is_empty() {
+        flash_alert(mut ctx, errors[0])
+        return redirect("/account")
+    }
+    let hash = try { hash_password(password)? } catch { _ => return redirect("/account") }
+    set_user_password(mut ctx.db, user, hash, ctx.now)
+    if user_password_set(user) { flash_notice(mut ctx, "Password changed.") } else { flash_notice(mut ctx, "Password set.") }
+    redirect("/account")
+}
+
+fn handle_email_change_show(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    match form_get(pairs, "token") {
+        .Some(raw) => match verify_email_change_token(mut ctx.db, ctx.secret, raw, ctx.now) {
+            .Some((u, new_email)) => {
+                change_user_email(mut ctx.db, u, new_email, ctx.now)
+                flash_notice(mut ctx, "Your email is now ${new_email}.")
+                sign_in_user_to(mut ctx, u, false, "/account")
+            }
+            .None => { flash_alert(mut ctx, "That link has expired or already been used."); redirect("/account") }
+        },
+        .None => redirect("/users/sign_in"),
+    }
+}
+
+fn handle_account_two_factor_new(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if user_two_factor_enabled(user) {
+        flash_notice(mut ctx, "Two-step verification is already on.")
+        return redirect("/account")
+    }
+    if session_get(mut ctx.db, ctx.token, "pending_otp_secret").is_none() {
+        session_set(mut ctx.db, ctx.token, "pending_otp_secret", .Some(new_totp_secret()), ctx.now)
+    }
+    let fresh = find_user(mut ctx.db, user.id) ?? user
+    account_page(mut ctx, fresh, Vec.new<str>())
+}
+
+fn handle_account_two_factor_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let secret = match session_get(mut ctx.db, ctx.token, "pending_otp_secret") {
+        .Some(s) => s,
+        .None => return redirect("/account/two_factor/new"),
+    }
+    match enable_two_factor(mut ctx.db, user, secret, form_get_or(pairs, "code", ""), ctx.now) {
+        .Some(codes) => {
+            session_set(mut ctx.db, ctx.token, "pending_otp_secret", .None, ctx.now)
+            let joined = ""
+            let first = true
+            for c in codes { if !first { joined.push(",") }; first = false; joined.push(c) }
+            session_set(mut ctx.db, ctx.token, "new_recovery_codes", .Some(joined), ctx.now)
+            flash_notice(mut ctx, "Two-step verification is on.")
+            redirect("/account/recovery_codes")
+        }
+        .None => {
+            flash_alert(mut ctx, "That code didn't match. Check the time on your phone is set automatically, then try the current code.")
+            redirect("/account")
+        }
+    }
+}
+
+fn handle_account_two_factor_destroy(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    match form_get(pairs, "code") {
+        .Some(code) => {
+            if !verify_second_factor(mut ctx.db, user, code, ctx.now) {
+                flash_alert(mut ctx, "That code didn't match, so two-step verification is still on.")
+                return redirect("/account")
+            }
+        }
+        .None => (),
+    }
+    disable_two_factor(mut ctx.db, user, ctx.now)
+    session_set(mut ctx.db, ctx.token, "pending_otp_secret", .None, ctx.now)
+    flash_notice(mut ctx, "Two-step verification is off.")
+    redirect("/account")
+}
+
+fn handle_recovery_codes_show(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    account_page(mut ctx, user, Vec.new<str>())
+}
+
+fn handle_recovery_codes_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    match form_get(pairs, "code") {
+        .Some(code) => {
+            if !verify_second_factor(mut ctx.db, user, code, ctx.now) {
+                flash_alert(mut ctx, "That code didn't match, so your recovery codes were not changed.")
+                return redirect("/account")
+            }
+        }
+        .None => (),
+    }
+    let codes = regenerate_recovery_codes(mut ctx.db, user)
+    let joined = ""
+    let first = true
+    for c in codes { if !first { joined.push(",") }; first = false; joined.push(c) }
+    session_set(mut ctx.db, ctx.token, "new_recovery_codes", .Some(joined), ctx.now)
+    redirect("/account/recovery_codes")
+}

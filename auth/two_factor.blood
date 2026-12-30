@@ -1,0 +1,113 @@
+namespace blood_wishlist
+
+// Auth data: the first-account setup code and two-step
+// verification (TOTP) state. The TOTP math itself is in util/crypto.blood.
+
+pub fn setup_code(secret: str) -> str {
+    let digest = std.crypto.hmac_sha256(str_bytes(secret), str_bytes("wishlists setup code"))
+    let dvec = Vec.with_capacity(32)
+    for b in digest { dvec.push(b) }
+    let encoded = base32_encode(dvec.view_of())
+    let lower = to_lower_ascii(encoded[0..16].clone())
+    "${lower[0..4]}-${lower[4..8]}-${lower[8..12]}-${lower[12..16]}"
+}
+
+pub fn setup_code_valid(secret: str, typed: str) -> bool {
+    let norm = ""
+    for c in typed.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '2' && c <= '7') || (c >= 'A' && c <= 'Z') { norm.push_char(c) }
+    }
+    to_lower_ascii(norm) == to_lower_ascii(setup_code(secret).replace("-", ""))
+}
+
+pub fn setup_code_required() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("BLOOD_ENV") {
+        .Some(v) => v != "development",
+        .None => std.sys.Env.var("BLOOD_DEV") != .Some("1"),
+    }
+}
+
+pub fn new_totp_secret() -> str needs { std.sys.Random } {
+    let bytes = try { random_bytes(20)? } catch { _ => return "JBSWY3DPEHPK3PXP" }
+    base32_encode(bytes.view_of())
+}
+
+pub fn enable_two_factor(mut db: bsqlite.Database, user: User, secret: str, code: str, now: i64) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Random } {
+    let step = totp_valid(base32_decode(secret) ?? return .None, code, now) ?? return .None
+    let codes = Vec.new<str>()
+    for _i in 0..10 {
+        let n = try { random_bytes(4)? } catch { _ => return .None }
+        let hexv = hex_encode(n.view_of())
+        codes.push("${hexv[0..4]}-${hexv[4..8]}")
+    }
+    let digests = ""
+    let first = true
+    for c in codes {
+        if !first { digests.push(",") }
+        first = false
+        digests.push(sha256_hex_str(c))
+    }
+    let _ = exec_p(mut db, "UPDATE users SET otp_secret = ?1, otp_enabled_at = ?2, otp_last_used_step = ?3, otp_recovery_codes = ?4, updated_at = ?2 WHERE id = ?5",
+        [p_text(secret), p_int(now), p_int(step), p_text(digests), p_int(user.id)]) ?? return .None
+    .Some(codes)
+}
+
+pub fn disable_two_factor(mut db: bsqlite.Database, user: User, now: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE users SET otp_secret = NULL, otp_enabled_at = NULL, otp_last_used_step = NULL, otp_recovery_codes = NULL, updated_at = ?1 WHERE id = ?2", [p_int(now), p_int(user.id)])
+}
+
+pub fn regenerate_recovery_codes(mut db: bsqlite.Database, user: User) -> Vec<str> needs { std.sys.Fs, std.sys.Random } {
+    let codes = Vec.new<str>()
+    for _i in 0..10 {
+        let n = try { random_bytes(4)? } catch { _ => continue }
+        let hexv = hex_encode(n.view_of())
+        codes.push("${hexv[0..4]}-${hexv[4..8]}")
+    }
+    let digests = ""
+    let first = true
+    for c in codes {
+        if !first { digests.push(",") }
+        first = false
+        digests.push(sha256_hex_str(c))
+    }
+    exec_ignore(mut db, "UPDATE users SET otp_recovery_codes = ?1 WHERE id = ?2", [p_text(digests), p_int(user.id)])
+    codes
+}
+
+pub fn verify_second_factor(mut db: bsqlite.Database, user: User, code: str, now: i64) -> bool needs { std.sys.Fs } {
+    if !user_two_factor_enabled(user) { return false }
+    if user.otp_secret is .Some(secret) {
+        if base32_decode(secret) is .Some(bytes) {
+            if totp_valid(bytes.view_of(), code, now) is .Some(step) {
+                match user.otp_last_used_step {
+                    .Some(last) if step <= last => (),
+                    _ => {
+                        exec_ignore(mut db, "UPDATE users SET otp_last_used_step = ?1 WHERE id = ?2", [p_int(step), p_int(user.id)])
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    let trimmed = code.trim()
+    if !trimmed.is_empty() {
+        let digest = sha256_hex_str(trimmed)
+        let remaining = Vec.new<str>()
+        let found = false
+        for stored in user.otp_recovery_codes {
+            if stored == digest { found = true } else { remaining.push(stored.clone()) }
+        }
+        if found {
+            let joined = ""
+            let first = true
+            for r in remaining {
+                if !first { joined.push(",") }
+                first = false
+                joined.push(r)
+            }
+            exec_ignore(mut db, "UPDATE users SET otp_recovery_codes = ?1 WHERE id = ?2", [p_text(joined), p_int(user.id)])
+            return true
+        }
+    }
+    false
+}

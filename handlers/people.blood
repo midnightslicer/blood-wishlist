@@ -1,0 +1,68 @@
+namespace blood_wishlist
+
+// Handlers: other people's lists, shopping, and shared lists.
+
+fn handle_person(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if id == user.id { return redirect("/wishes") }
+    let person = match find_user(mut ctx.db, id) {
+        .Some(p) if p.space_id == user.space_id => p,
+        _ => return not_found_page(mut ctx),
+    }
+    let members = space_users(mut ctx.db, user.space_id)
+    let open = Vec.new<Wish>()
+    let bought = Vec.new<Wish>()
+    for w in user_wishes(mut ctx.db, person.id) {
+        if status_all_bought(wish_status(mut ctx.db, w.clone(), user)) { bought.push(w.clone()) } else { open.push(w.clone()) }
+    }
+    html_page(mut ctx, "${person.display_name}'s list", person_view(mut ctx.db, ctx.secret, user, person, ctx.csrf, open, bought, members), false)
+}
+
+fn handle_shopping(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let members = space_users(mut ctx.db, user.space_id)
+    let others = Vec.new<User>()
+    for m in members { if m.id != user.id { others.push(m.clone()) } }
+    let groups = Vec.new<(User, Vec<Purchase>)>()
+    let total: i64 = 0
+    for person in others {
+        let purchases = Vec.new<Purchase>()
+        for p in user_purchases(mut ctx.db, user.id) {
+            match find_wish(mut ctx.db, p.wish_id) {
+                .Some(w) if w.user_id == person.id => { purchases.push(p.clone()) }
+                _ => (),
+            }
+        }
+        if !purchases.is_empty() {
+            groups.push((person.clone(), purchases))
+        }
+    }
+    for (_person, purchases) in groups {
+        for p in purchases { total += purchase_cost_cents(mut ctx.db, p) }
+    }
+    let given = Vec.new<Gift>()
+    for g in given_bought_gifts(mut ctx.db, user.id) {
+        match find_user(mut ctx.db, g.user_id) {
+            .Some(o) if o.space_id == user.space_id && o.id != user.id => given.push(g.clone()),
+            _ => (),
+        }
+    }
+    html_page(mut ctx, "Your shopping", shopping_view(mut ctx.db, ctx.secret, user, ctx.csrf, groups, total, others, space_list_counts(mut ctx.db, user.space_id, user), given), false)
+}
+
+fn handle_shared_list(mut ctx: Ctx, token: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let rows = try { query_rows(mut ctx.db, "SELECT ${USER_COLS} FROM users WHERE share_token = ?1", [p_text(token)])? } catch { _ => return not_found_page(mut ctx) }
+    if rows.is_empty() { return not_found_page(mut ctx) }
+    let person = user_from_row(rows[0])
+    html_resp(200u16, layout(mut ctx.db, ctx.secret, .None, ctx.path, ctx.csrf, "${person.display_name}'s wishlist", .None, .None, shared_list_view(person, user_wishes(mut ctx.db, person.id)), false, ""))
+}
+
+fn multipart_parts(body: [u8], ct: str) -> Vec<Part> {
+    let boundary = ""
+    for part in ct.split(";") {
+        let t = part.trim()
+        if t.starts_with("boundary=") { boundary = t["boundary=".len()..t.len()].trim() }
+    }
+    if boundary.is_empty() { return Vec.new<Part>() }
+    parse_multipart(body, boundary)
+}

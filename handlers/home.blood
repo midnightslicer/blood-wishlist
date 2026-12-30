@@ -1,0 +1,17 @@
+namespace blood_wishlist
+
+// Handlers: home.
+
+fn handle_home(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let others = Vec.new<User>()
+    for m in space_users(mut ctx.db, user.space_id) { if m.id != user.id { others.push(m.clone()) } }
+    let my_wishes: i64 = user_wishes(mut ctx.db, user.id).len().to_i64()
+    html_page(mut ctx, "Everyone", home_view(mut ctx.db, ctx.secret, user, my_wishes, user_purchases(mut ctx.db, user.id).len().to_i64(), others, space_list_counts(mut ctx.db, user.space_id, user)), false)
+}
+
+fn handle_dismiss_getting_started(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    exec_ignore(mut ctx.db, "UPDATE users SET birthday_prompt_dismissed_at = ?1 WHERE id = ?2", [p_int(ctx.now), p_int(user.id)])
+    redirect("/")
+}

@@ -1,0 +1,62 @@
+namespace blood_wishlist
+
+// Domain: the daily jobs' selection logic (ports
+// GiveDueGiftsJob and NudgeWishlistsJob). `run_daily_jobs` itself
+// is in handlers/dispatch.blood.
+
+pub fn give_due_gifts(mut db: bsqlite.Database, today_d: D, now: i64) needs { std.sys.Fs } {
+    for p in all_purchases(mut db) {
+        if purchase_gives_itself_on(mut db, p) is .Some(due) {
+            if days_from_civil(due) <= days_from_civil(today_d) {
+                if purchase_occasion(mut db, p) is .Some(occ) {
+                    let _ = gift_give(mut db, p.id, occ, now)
+                }
+            }
+        }
+    }
+}
+
+pub struct NudgeDue {
+    pub user: User,
+    pub occasion: str,
+    pub date: D,
+}
+
+pub fn nudge_due(mut db: bsqlite.Database, today_d: D) -> Vec<NudgeDue> needs { std.sys.Fs } {
+    let out = Vec.new<NudgeDue>()
+    let christmas = D { year: today_d.year, month: 12, day: 25 }
+    for u in all_users(mut db) {
+        if diff_days(christmas, today_d) >= 54 && diff_days(christmas, today_d) <= 60 {
+            if u.christmas_nudged_on is .Some(last) {
+                if days_from_civil(last) > days_from_civil(today_d) - 60 { continue }
+            }
+            out.push(NudgeDue { user: u.clone(), occasion: "christmas", date: christmas })
+        }
+        if u.birthday is .Some(b) {
+            let nb = next_birthday(b, today_d)
+            if diff_days(nb, today_d) >= 54 && diff_days(nb, today_d) <= 60 {
+                if u.birthday_nudged_on is .Some(last) {
+                    if days_from_civil(last) > days_from_civil(today_d) - 60 { continue }
+                }
+                out.push(NudgeDue { user: u.clone(), occasion: "birthday", date: nb })
+            }
+        }
+    }
+    out
+}
+
+pub fn mark_nudged(mut db: bsqlite.Database, user: User, occasion: str, today_d: D) needs { std.sys.Fs } {
+    if occasion == "christmas" {
+        exec_ignore(mut db, "UPDATE users SET christmas_nudged_on = ?1 WHERE id = ?2", [p_text(fmt_date(today_d)), p_int(user.id)])
+    } else {
+        exec_ignore(mut db, "UPDATE users SET birthday_nudged_on = ?1 WHERE id = ?2", [p_text(fmt_date(today_d)), p_int(user.id)])
+    }
+}
+
+pub fn last_jobs_day(mut db: bsqlite.Database) -> Option<D> needs { std.sys.Fs } {
+    match setting_get_raw(mut db, "last_jobs_day") { .Some(s) => parse_date(s), .None => .None }
+}
+
+pub fn set_last_jobs_day(mut db: bsqlite.Database, today_d: D) needs { std.sys.Fs } {
+    exec_ignore(mut db, "INSERT INTO settings (key, value) VALUES ('last_jobs_day', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [p_text(fmt_date(today_d))])
+}

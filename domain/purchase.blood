@@ -1,92 +1,6 @@
 namespace blood_wishlist
 
-// Purchases, gifts, tracking, list counts.
-
-fn all_ascii_digits(s: str) -> bool {
-    let b: [u8] = s
-    for i in 0..b.len() { if !std.text.is_ascii_digit(b[i]) { return false } }
-    true
-}
-
-fn all_ascii_digits_range(s: str, from: u64, to: u64) -> bool {
-    let b: [u8] = s
-    for i in from..to { if !std.text.is_ascii_digit(b[i]) { return false } }
-    true
-}
-
-fn all_ascii_alnum_range(s: str, from: u64) -> bool {
-    let b: [u8] = s
-    for i in from..b.len() { if !std.text.is_ascii_alnum(b[i]) { return false } }
-    true
-}
-
-// ---------- tracking (port of Tracking) ----------
-
-pub struct TrackingInfo {
-    pub text: str,
-    pub url: Option<str>,
-    pub label: str,
-    pub problem: Option<str>,
-}
-
-fn tracking_linkish(s: str) -> bool {
-    if has_scheme(s) { return true }
-    let first = s.split("/")[0]
-    let parts = first.split(".")
-    parts.len() >= 2 && parts[parts.len() - 1].len() >= 2 && all_letters(parts[parts.len() - 1])
-}
-
-pub fn tracking_normalize(raw: str) -> Option<str> {
-    let t = raw.trim()
-    if t.is_empty() { return .None }
-    if tracking_linkish(t) {
-        if has_scheme(t) { .Some(t.clone()) } else { .Some("https://${strip_leading_slashes(t)}") }
-    } else {
-        let out = ""
-        for c in t.chars() {
-            if c != ' ' && c != '-' && c != '\t' { out.push_char(c) }
-        }
-        .Some(std.text.ascii_upper_str(out))
-    }
-}
-
-pub fn tracking_info(raw: Option<str>) -> Option<TrackingInfo> {
-    let text = raw ?? return .None
-    if text.len() > 2000 { return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("is too long") }) }
-    if has_scheme(text) {
-        let scheme = scheme_of(text)
-        if scheme != "http" && scheme != "https" {
-            return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("link must start with http:// or https://") })
-        }
-        if host_of(text) is .Some(h) {
-            if !valid_web_host(h) {
-                return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("link doesn't look like a web address") })
-            }
-        } else {
-            return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("isn't a link we can open") })
-        }
-        let label = match host_of(text) { .Some(h) => if h.starts_with("www.") { h[4..].clone() } else { h.clone() }, .None => text.clone() }
-        return .Some(TrackingInfo { text: text.clone(), url: .Some(text.clone()), label, problem: .None })
-    }
-    if text.len() > 60 {
-        return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("number is too long (paste a link instead?)") })
-    }
-    if text.starts_with("1Z") && text.len() == 18 && all_ascii_alnum_range(text, 2) {
-        return .Some(TrackingInfo { text: text.clone(), url: .Some("https://www.ups.com/track?tracknum=${url_encode(text)}"), label: "UPS ${text}", problem: .None })
-    }
-    if (text.starts_with("9") && text.len() >= 21 && text.len() <= 26 && all_ascii_digits(text)) || (text.len() == 13 && all_ascii_digits(text) || text.len() == 16 && all_ascii_digits(text)) {
-        let is_usps = text.starts_with("9") && text.len() >= 21 && text.len() <= 26 && all_ascii_digits(text)
-        let is_fedex = (text.len() == 12 || text.len() == 15) && all_ascii_digits(text)
-        if is_usps { return .Some(TrackingInfo { text: text.clone(), url: .Some("https://tools.usps.com/go/TrackConfirmAction?tLabels=${url_encode(text)}"), label: "USPS ${text}", problem: .None }) }
-        if is_fedex { return .Some(TrackingInfo { text: text.clone(), url: .Some("https://www.fedex.com/fedextrack/?trknbr=${url_encode(text)}"), label: "FedEx ${text}", problem: .None }) }
-    }
-    if text.len() == 13 && all_ascii_digits_range(text, 2, 11) && text.ends_with("US") {
-        return .Some(TrackingInfo { text: text.clone(), url: .Some("https://tools.usps.com/go/TrackConfirmAction?tLabels=${url_encode(text)}"), label: "USPS ${text}", problem: .None })
-    }
-    .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .None })
-}
-
-// ---------- purchases ----------
+// Domain: purchases (ports Purchase).
 
 pub struct Purchase {
     pub id: i64,
@@ -260,64 +174,46 @@ pub fn update_purchase_paid(mut db: bsqlite.Database, p: Purchase, paid: Option<
     exec_ignore(mut db, "UPDATE purchases SET paid_cents = ?1 WHERE id = ?2", [p_opt_int(paid), p_int(p.id)])
 }
 
-// ---------- wish status (never for the wish's owner) ----------
-
-pub struct WishStatus {
-    pub wish: Wish,
-    pub viewer: User,
-    pub purchases: Vec<Purchase>,
-}
-
-pub fn wish_status(mut db: bsqlite.Database, wish: Wish, viewer: User) -> WishStatus needs { std.sys.Fs } {
-    WishStatus { wish: wish.clone(), viewer: viewer.clone(), purchases: purchases_for_wish(mut db, wish.id) }
-}
-
-pub fn status_bought(st: WishStatus) -> i64 {
-    let total: i64 = 0
-    for p in st.purchases { total += p.quantity }
-    total
-}
-
-pub fn status_remaining(st: WishStatus) -> i64 {
-    let r = st.wish.quantity - status_bought(st)
-    if r < 0 { 0 } else { r }
-}
-
-pub fn status_all_bought(st: WishStatus) -> bool { status_remaining(st) == 0 }
-
-pub fn status_mine(st: WishStatus) -> Option<Purchase> {
-    for p in st.purchases {
-        if p.user_id == .Some(st.viewer.id) { return .Some(p.clone()) }
-    }
-    .None
-}
-
-pub fn status_marked_by(st: WishStatus, viewer_id: i64) -> Vec<Purchase> {
+pub fn all_purchases(mut db: bsqlite.Database) -> Vec<Purchase> needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT ${PURCHASE_COLS} FROM purchases ORDER BY created_at, id")? } catch { _ => return Vec.new<Purchase>() }
     let out = Vec.new<Purchase>()
-    for p in st.purchases {
-        if p.recorded_by_id == .Some(viewer_id) && p.user_id != .Some(viewer_id) { out.push(p.clone()) }
+    for row in rows { out.push(purchase_from_row(row)) }
+    out
+}
+
+pub fn find_purchase_by_buyer_name(mut db: bsqlite.Database, wish_id: i64, recorded_by: i64, name: str) -> Option<Purchase> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PURCHASE_COLS} FROM purchases WHERE wish_id = ?1 AND user_id IS NULL AND recorded_by_id = ?2 AND lower(buyer_name) = ?3", [p_int(wish_id), p_int(recorded_by), p_text(to_lower_ascii(name))])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(purchase_from_row(rows[0])) }
+}
+
+/// "Bought". Returns .None on success, .Some(alert) otherwise.
+pub fn buy_wish(mut db: bsqlite.Database, viewer: User, wish: Wish, buyer_user: Option<User>, buyer_name: Option<str>, quantity: i64, now: i64) -> Option<str> needs { std.sys.Fs } {
+    if quantity < 1 { return .Some("Pick how many.") }
+    let st = wish_status(mut db, wish, viewer)
+    if quantity > status_remaining(st) {
+        if status_remaining(st) == 0 { return .Some("Someone beat you to it: ${wish.name} is all bought.") }
+        return .Some("Only ${status_remaining(st)} left to buy for ${wish.name}.")
     }
-    out
-}
-
-pub fn status_buyer_names(mut db: bsqlite.Database, st: WishStatus) -> Vec<str> needs { std.sys.Fs } {
-    let out = Vec.new<str>()
-    for p in st.purchases {
-        if p.user_id == .Some(st.viewer.id) { out.push("you") } else { out.push(purchase_buyer_display_name(mut db, p)) }
+    let existing: Option<Purchase> = .None
+    match buyer_user {
+        .Some(u) => existing = find_purchase_by_user(mut db, wish.id, u.id),
+        .None => match buyer_name { .Some(n) => existing = find_purchase_by_buyer_name(mut db, wish.id, viewer.id, n), .None => return .Some("Type who bought it.") },
     }
-    out
-}
-
-// ---------- list counts (for shoppers; viewer never included) ----------
-
-pub struct ListCount {
-    pub wishes: i64,
-    pub open: i64,
-}
-
-pub fn space_list_counts(mut db: bsqlite.Database, space_id: i64, viewer: User) -> Vec<(i64, ListCount)> needs { std.sys.Fs } {
-    let rows = try { query_rows(mut db, "SELECT users.id, COUNT(wishes.id), COALESCE(SUM(CASE WHEN wishes.removed_at IS NULL AND wishes.quantity > COALESCE((SELECT SUM(purchases.quantity) FROM purchases WHERE purchases.wish_id = wishes.id), 0) THEN 1 ELSE 0 END), 0) FROM users LEFT JOIN wishes ON wishes.user_id = users.id AND wishes.removed_at IS NULL WHERE users.space_id = ?1 AND users.id != ?2 GROUP BY users.id ORDER BY users.display_name", [p_int(space_id), p_int(viewer.id)])? } catch { _ => return Vec.new<(i64, ListCount)>() }
-    let out = Vec.new<(i64, ListCount)>()
-    for row in rows { out.push((v_int(row, 0), ListCount { wishes: v_int(row, 1), open: v_int(row, 2) })) }
-    out
+    let birthday_on: Option<D> = match find_user(mut db, wish.user_id) {
+        .Some(owner) => match owner.birthday { .Some(b) => .Some(next_birthday(b, civil_from_days(now / 86400))), .None => .None },
+        .None => .None,
+    }
+    match existing {
+        .Some(p) => {
+            let _ = exec_p(mut db, "UPDATE purchases SET quantity = ?1, progress = 0, seen_name = ?2, seen_price_cents = ?3, seen_link = ?4, seen_quantity = ?5, updated_at = ?6 WHERE id = ?7",
+                [p_int(p.quantity + quantity), p_opt_text(.Some(wish.name.clone())), p_int(wish.price_cents), p_opt_text(wish.link), p_int(wish.quantity), p_int(now), p_int(p.id)]) ?? return .Some("Couldn't save that.")
+            .None
+        }
+        .None => {
+            let recorded_by: Option<i64> = match buyer_user { .Some(u) if u.id != viewer.id => .Some(viewer.id), _ => .None }
+            let _ = exec_p(mut db, "INSERT INTO purchases (wish_id, user_id, quantity, created_at, updated_at, seen_name, seen_price_cents, seen_link, seen_quantity, recorded_by_id, buyer_name, progress, birthday_on) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)",
+                [p_int(wish.id), p_opt_int(match buyer_user { .Some(u) => .Some(u.id), .None => .None }), p_int(quantity), p_int(now), p_opt_text(.Some(wish.name.clone())), p_int(wish.price_cents), p_opt_text(wish.link), p_int(wish.quantity), p_opt_int(recorded_by), p_opt_text(buyer_name), p_opt_text(match birthday_on { .Some(d) => .Some(fmt_date(d)), .None => .None })]) ?? return .Some("Couldn't save that.")
+            .None
+        }
+    }
 }

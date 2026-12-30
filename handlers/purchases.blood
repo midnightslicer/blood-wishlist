@@ -1,0 +1,153 @@
+namespace blood_wishlist
+
+// Handlers: buying, giving, and receiving (purchases).
+
+fn handle_purchase_create(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_listed_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let quantity = form_get_i64(pairs, "quantity") ?? 1
+    let choice = form_get_or(pairs, "buyer", "me")
+    let buyer_user: Option<User> = .None
+    let buyer_name: Option<str> = .None
+    let bad = false
+    if choice == "" || choice == "me" {
+        buyer_user = .Some(user.clone())
+    } else if choice == "name" {
+        let n = squish(form_get_or(pairs, "buyer_name", ""))
+        if n.is_empty() { bad = true } else { buyer_name = .Some(n) }
+    } else {
+        match parse_i64_safe(choice) {
+            .Some(uid) => match find_user(mut ctx.db, uid) {
+                .Some(u) if u.space_id == user.space_id && u.id != wish.user_id => buyer_user = .Some(u),
+                _ => bad = true,
+            },
+            .None => bad = true,
+        }
+    }
+    if bad {
+        flash_alert(mut ctx, "That buyer isn't someone you can pick.")
+        return redirect("/people/${wish.user_id}")
+    }
+    let err = buy_wish(mut ctx.db, user, wish, buyer_user, buyer_name, quantity, ctx.now)
+    match err {
+        .Some(msg) => { flash_alert(mut ctx, msg); redirect("/people/${wish.user_id}") }
+        .None => {
+            let buyer_label = match buyer_user { .Some(u) => u.display_name.clone(), .None => buyer_name ?? "You" }
+            let what = if quantity > 1 { "${quantity} of ${wish.name}" } else { wish.name.clone() }
+            if buyer_user.is_none() {
+                flash_notice(mut ctx, "Nice! You're getting ${what}. ${match find_user(mut ctx.db, wish.user_id) { .Some(o) => o.display_name.clone(), .None => "" }} won't know a thing.")
+            } else {
+                flash_notice(mut ctx, "Got it: ${buyer_label} is getting ${what}. It counts toward ${possessive(buyer_label)} shopping, not yours.")
+            }
+            redirect("/people/${wish.user_id}")
+        }
+    }
+}
+
+fn handle_purchase_update(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let purchase = match find_purchase_by_user(mut ctx.db, id, user.id) { .Some(p) => p, .None => return not_found_page(mut ctx) }
+    let notice = ""
+    if form_get(pairs, "tracking") is .Some(raw) {
+        let trimmed = raw.trim()
+        let tracking: Option<str> = if trimmed.is_empty() { .None } else { .Some(tracking_normalize(trimmed) ?? trimmed) }
+        let progress = if tracking.is_some() && purchase.progress == 0 { 1 } else { purchase.progress }
+        update_purchase_tracking(mut ctx.db, purchase, tracking, progress)
+        notice = if tracking.is_some() { "Tracking saved for ${wish.name}." } else { "Took the tracking off ${wish.name}." }
+    } else if form_get(pairs, "paid") is .Some(raw) {
+        let trimmed = raw.trim()
+        let paid: Option<i64> = if trimmed.is_empty() { .None } else { match parse_price(trimmed) { .Ok { cents: c } => .Some(c), _ => .None } }
+        update_purchase_paid(mut ctx.db, purchase, paid)
+        notice = if paid.is_some() { "Saved what you paid for ${wish.name}. Only you can see it." } else { "${wish.name} is back to its list price in your totals." }
+    } else {
+        match form_get(pairs, "progress") {
+            .Some(name) => {
+                if !purchase_progresses().contains(name) { return not_found_page(mut ctx) }
+                let code = progress_code(name)
+                update_purchase_progress(mut ctx.db, purchase, code)
+                notice = match code { 1 => "Ordered: ${wish.name}. Keep an eye on the doorstep.", 2 => "${wish.name} arrived. Hide it somewhere good.", 3 => "${wish.name} is wrapped and ready.", _ => "${wish.name} is back in your cart." }
+            }
+            .None => return not_found_page(mut ctx),
+        }
+    }
+    flash_notice(mut ctx, notice)
+    redirect("/shopping")
+}
+
+fn handle_purchase_give(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let purchase = match find_purchase_by_user(mut ctx.db, id, user.id) { .Some(p) => p, .None => return not_found_page(mut ctx) }
+    match gift_give(mut ctx.db, purchase.id, civil_from_days(ctx.now / 86400), ctx.now) {
+        .Some(_g) => {
+            flash_notice(mut ctx, "Given! ${wish.name} is in your archive, and ${match find_user(mut ctx.db, wish.user_id) { .Some(o) => o.display_name.clone(), .None => "" }} can see it's from you.")
+            redirect("/shopping")
+        }
+        .None => not_found_page(mut ctx),
+    }
+}
+
+fn handle_purchase_destroy(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_space_wish(mut ctx.db, user.space_id, user.id, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    match form_get_i64(pairs, "purchase_id") {
+        .Some(pid) => {
+            let rows = try { query_rows(mut ctx.db, "SELECT id FROM purchases WHERE id = ?1 AND wish_id = ?2 AND recorded_by_id = ?3", [p_int(pid), p_int(id), p_int(user.id)])? } catch { _ => Vec.new<Vec<bsqlite.OwnedVal>>() }
+            if !rows.is_empty() { exec_ignore(mut ctx.db, "DELETE FROM purchases WHERE id = ?1", [p_int(pid)]) }
+        }
+        .None => {
+            if find_purchase_by_user(mut ctx.db, id, user.id) is .Some(p) { exec_ignore(mut ctx.db, "DELETE FROM purchases WHERE id = ?1", [p_int(p.id)]) }
+        }
+    }
+    if !wish_listed(wish) && !wish_purchases_exist(mut ctx.db, id) {
+        exec_ignore(mut ctx.db, "DELETE FROM wishes WHERE id = ?1", [p_int(id)])
+    }
+    flash_notice(mut ctx, "Never mind it is. ${wish.name} is up for grabs again.")
+    redirect("/people/${wish.user_id}")
+}
+
+fn handle_received_create(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let quantity = form_get_i64(pairs, "quantity") ?? 1
+    if quantity < 1 || quantity > wish.quantity {
+        flash_alert(mut ctx, "Pick how many.")
+        return redirect("/wishes")
+    }
+    let choice = form_get_or(pairs, "giver", "")
+    let giver: Option<User> = .None
+    let giver_name: Option<str> = .None
+    if choice == "" {
+        // anonymous
+    } else if choice == "name" {
+        let n = squish(form_get_or(pairs, "giver_name", ""))
+        if n.is_empty() { flash_alert(mut ctx, "Type who gave it to you."); return redirect("/wishes") }
+        giver_name = .Some(n)
+    } else {
+        match parse_i64_safe(choice) {
+            .Some(uid) => match find_user(mut ctx.db, uid) {
+                .Some(u) if u.space_id == user.space_id && u.id != user.id => giver = .Some(u),
+                _ => return not_found_page(mut ctx),
+            },
+            .None => return not_found_page(mut ctx),
+        }
+    }
+    match gift_receive(mut ctx.db, wish, quantity, giver, giver_name, ctx.now) {
+        .Some(_g) => { flash_notice(mut ctx, "Lucky you! ${wish.name} is in your archive."); redirect("/wishes") }
+        .None => { flash_alert(mut ctx, "Pick how many."); redirect("/wishes") }
+    }
+}
+
+fn handle_received_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    match find_gift(mut ctx.db, id) {
+        .Some(g) if g.user_id == user.id && g.received => {
+            if gift_put_back(mut ctx.db, g, ctx.now) {
+                flash_notice(mut ctx, "${g.name} is back on your list.")
+            }
+            redirect("/wishes")
+        }
+        _ => not_found_page(mut ctx),
+    }
+}

@@ -1,0 +1,46 @@
+namespace blood_wishlist
+
+// Store: spaces (one per household).
+
+pub struct Space {
+    pub id: i64,
+    pub name: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub members_count: i64,
+}
+
+fn space_from_row(row: [bsqlite.OwnedVal], with_count: bool) -> Space {
+    Space { id: v_int(row, 0), name: v_text(row, 1), created_at: v_int(row, 2), updated_at: v_int(row, 3), members_count: if with_count { v_int(row, 4) } else { 0 } }
+}
+
+pub fn find_space(mut db: bsqlite.Database, id: i64) -> Option<Space> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT id, name, created_at, updated_at FROM spaces WHERE id = ?1", [p_int(id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(space_from_row(rows[0], false)) }
+}
+
+pub fn all_spaces(mut db: bsqlite.Database) -> Vec<Space> needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT spaces.id, spaces.name, spaces.created_at, spaces.updated_at, COUNT(users.id) FROM spaces LEFT JOIN users ON users.space_id = spaces.id GROUP BY spaces.id ORDER BY spaces.name")? } catch { _ => return Vec.new<Space>() }
+    let out = Vec.new<Space>()
+    for row in rows { out.push(space_from_row(row, true)) }
+    out
+}
+
+pub fn create_space(mut db: bsqlite.Database, name: str, now: i64) -> Option<i64> needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "INSERT INTO spaces (name, created_at, updated_at) VALUES (?1, ?2, ?2)", [p_text(name), p_int(now)]) ?? return .None
+    .Some(last_id(db))
+}
+
+pub fn rename_space(mut db: bsqlite.Database, space: Space, name: str, now: i64) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "UPDATE spaces SET name = ?1, updated_at = ?2 WHERE id = ?3", [p_text(name), p_int(now), p_int(space.id)]) ?? return false
+    true
+}
+
+pub fn delete_space_cascade(mut db: bsqlite.Database, space: Space) -> bool needs { std.sys.Fs } {
+    for u in space_users(mut db, space.id) {
+        if !delete_user_cascade(mut db, u) { return false }
+    }
+    let _ = exec_p(mut db, "DELETE FROM invitations WHERE space_id = ?1", [p_int(space.id)]) ?? return false
+    let _ = exec_p(mut db, "DELETE FROM spaces WHERE id = ?1", [p_int(space.id)]) ?? return false
+    true
+}

@@ -1,0 +1,157 @@
+namespace blood_wishlist
+
+// Handlers: sign-in, sign-out, and the second-factor challenge.
+
+fn sign_in_json(mut ctx: Ctx, user: User, location: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    session_delete_all_for_user(mut ctx.db, user.id)
+    let token = session_create(mut ctx.db, .Some(user.id), ctx.now)
+    let csrf = random_token(24) ?? "csrf"
+    session_set_csrf(mut ctx.db, token, csrf, ctx.now)
+    session_set(mut ctx.db, token, "csrf", .Some(csrf), ctx.now)
+    let res = json_resp(200u16, "{\"redirect\": \"${location}\"}")
+    res = set_cookie_header(res, "session", token, 2592000)
+    if issue_remember(mut ctx.db, user, ctx.now) is .Some(raw) {
+        res = set_cookie_header(res, "remember", raw, 2592000)
+    }
+    res
+}
+
+fn password_errors(password: str, confirmation: str) -> Vec<str> {
+    let errors = Vec.new<str>()
+    if password.len() < 8 { errors.push("Password is too short (minimum is 8 characters)") }
+    if password.len() > 128 { errors.push("Password is too long (maximum is 128 characters)") }
+    if password != confirmation { errors.push("Password confirmation doesn't match Password") }
+    errors
+}
+
+fn signup_validate(mut db: bsqlite.Database, secret: str, pairs: [(str, str)], email_fixed: Option<str>) -> (Vec<str>, str, str, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let name = squish(form_get_or(pairs, "user[display_name]", ""))
+    let email = match email_fixed { .Some(e) => e.clone(), .None => to_lower_ascii(squish(form_get_or(pairs, "user[email]", ""))) }
+    let mode = form_get_or(pairs, "sign_in_with", "password")
+    let password = form_get_or(pairs, "user[password]", "")
+    let errors = Vec.new<str>()
+    if name.is_empty() { errors.push("Name can't be blank") }
+    if name.len() > 60 { errors.push("Name is too long (maximum is 60 characters)") }
+    if email.is_empty() { errors.push("Email can't be blank") } else if !valid_email(email) { errors.push("Email is invalid") }
+    if mode == "email" && email_enabled(mut db, secret) {
+        // Email-only account: no password needed.
+    } else if mode == "passkey" {
+        // Passkey account: password not needed; verified separately.
+    } else {
+        for e in password_errors(password, password) { errors.push(e.clone()) }
+    }
+    (errors, name, email, password, mode)
+}
+
+fn signup_color(mut db: bsqlite.Database, pairs: [(str, str)], space_id: Option<i64>) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let custom = squish(form_get_or(pairs, "user[custom_color]", ""))
+    if !custom.is_empty() && valid_color(custom) { return normalize_color(custom) }
+    let chosen = form_get_or(pairs, "user[color]", "")
+    if !chosen.is_empty() && valid_color(chosen) { return normalize_color(chosen) }
+    suggested_color(mut db, space_id)
+}
+
+// Verifies a signup passkey credential (passkey_credential field) against
+// the ceremony started by the options endpoint. Returns .None when no
+// credential was sent, .Some(.Some(reg)) when it verified, and
+// .Some(.None) when one was sent but didn't verify.
+fn signup_passkey(mut ctx: Ctx, mut req: http.Request, pairs: [(str, str)]) -> Option<Option<VerifiedRegistration>> needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let cred = form_get_or(pairs, "passkey_credential", "")
+    if cred.is_empty() { return .None }
+    let challenge = match ceremony_take(mut ctx, "registration") { .Some(c) => c, .None => return .Some(.None) }
+    match verify_registration_credential(challenge, cred, req) { .Some(r) => .Some(.Some(r)), .None => .Some(.None) }
+}
+
+fn attach_signup_passkey(mut ctx: Ctx, user: User, reg: VerifiedRegistration, user_agent: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let _ = create_passkey(mut ctx.db, user.id, reg.cred_id, reg.public_key, reg.algorithm, reg.sign_count, reg.transports, reg.backed_up, passkey_name_from_user_agent(user_agent), ctx.now)
+    set_user_webauthn_id(mut ctx.db, user.id, b64url_encode(str_bytes("${user.id}")), ctx.now)
+}
+
+fn create_account_user(mut ctx: Ctx, space_id: i64, name: str, email: str, password: Option<str>, organizer: bool, admin: bool, color: str) -> Option<User>  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if find_user_by_email(mut ctx.db, email).is_some() { return .None }
+    let hash = match password {
+        .Some(pw) => try { hash_password(pw)? } catch { _ => return .None },
+        .None => "",
+    }
+    match create_user(mut ctx.db, space_id, email, hash, name, color, organizer, admin, ctx.now) {
+        .Some(id) => find_user(mut ctx.db, id),
+        .None => .None,
+    }
+}
+
+fn handle_sign_in_options(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    html_page(mut ctx, "Sign in", sign_in_options_view(email_enabled(mut ctx.db, ctx.secret), ctx.csrf), false)
+}
+
+fn handle_password_sign_in_form(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    html_page(mut ctx, "Sign in with your password", password_sign_in_view("", Vec.new<str>(), ctx.csrf), false)
+}
+
+fn handle_password_sign_in(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if !rate_ok(mut ctx.db, ctx.visitor, "sign-in", 10, 180, ctx.now) {
+        flash_alert(mut ctx, "Too many attempts. Wait a few minutes and try again.")
+        return redirect("/users/sign_in/password")
+    }
+    let email = to_lower_ascii(squish(form_get_or(pairs, "user[email]", "")))
+    let password = form_get_or(pairs, "user[password]", "")
+    let remember = form_get(pairs, "user[remember_me]") is .Some("1")
+    let user = match find_user_by_email(mut ctx.db, email) { .Some(u) => u, .None => return html_page_status(mut ctx, 422u16, "Sign in with your password", password_sign_in_view(email, vec_str(["Invalid email or password."]), ctx.csrf)) }
+    if !verify_password(password, user.password_hash) {
+        return html_page_status(mut ctx, 422u16, "Sign in with your password", password_sign_in_view(email, vec_str(["Invalid email or password."]), ctx.csrf))
+    }
+    if user_two_factor_enabled(user) {
+        session_set(mut ctx.db, ctx.token, "tf_user", .Some("${user.id}"), ctx.now)
+        session_set(mut ctx.db, ctx.token, "tf_at", .Some("${ctx.now}"), ctx.now)
+        session_set(mut ctx.db, ctx.token, "tf_remember", .Some(if remember { "1" } else { "0" }), ctx.now)
+        return redirect("/users/two_factor")
+    }
+    sign_in_user(mut ctx, user, remember)
+}
+
+fn handle_sign_out(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if ctx.user is .Some(u) { clear_remember(mut ctx.db, u.id) }
+    session_delete(mut ctx.db, ctx.token)
+    let res = redirect("/users/sign_in")
+    res = clear_cookie_header(res, "session")
+    res = clear_cookie_header(res, "remember")
+    res.clone().with_added_header("Clear-Site-Data", "\"cookies\", \"storage\"")
+}
+
+fn handle_two_factor_show(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    match session_get(mut ctx.db, ctx.token, "tf_user") {
+        .Some(id_raw) => {
+            let at = parse_i64_safe(session_get(mut ctx.db, ctx.token, "tf_at") ?? "") ?? 0
+            if ctx.now - at > 600 { flash_alert(mut ctx, "Please sign in with your password first."); return redirect("/users/sign_in/password") }
+            match parse_i64_safe(id_raw) {
+                .Some(uid) => match find_user(mut ctx.db, uid) {
+                    .Some(u) if user_two_factor_enabled(u) => html_page_nocache(mut ctx, "Two-step verification", two_factor_view(u.email, ctx.csrf), false),
+                    _ => { flash_alert(mut ctx, "Please sign in with your password first."); redirect("/users/sign_in/password") }
+                },
+                .None => redirect("/users/sign_in/password"),
+            }
+        }
+        .None => { flash_alert(mut ctx, "Please sign in with your password first."); redirect("/users/sign_in/password") }
+    }
+}
+
+fn handle_two_factor_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if !rate_ok(mut ctx.db, ctx.visitor, "two-factor", 10, 600, ctx.now) {
+        flash_alert(mut ctx, "Too many attempts. Wait a few minutes and try again.")
+        return redirect("/users/sign_in")
+    }
+    let uid = parse_i64_safe(session_get(mut ctx.db, ctx.token, "tf_user") ?? "") ?? return redirect("/users/sign_in/password")
+    let remember = session_get(mut ctx.db, ctx.token, "tf_remember") == .Some("1")
+    match find_user(mut ctx.db, uid) {
+        .Some(u) if user_two_factor_enabled(u) => {
+            if verify_second_factor(mut ctx.db, u, form_get_or(pairs, "code", ""), ctx.now) {
+                session_set(mut ctx.db, ctx.token, "tf_user", .None, ctx.now)
+                session_set(mut ctx.db, ctx.token, "tf_at", .None, ctx.now)
+                session_set(mut ctx.db, ctx.token, "tf_remember", .None, ctx.now)
+                sign_in_user(mut ctx, u, remember)
+            } else {
+                html_page_status(mut ctx, 422u16, "Two-step verification", two_factor_view(u.email, ctx.csrf))
+            }
+        }
+        _ => redirect("/users/sign_in/password"),
+    }
+}

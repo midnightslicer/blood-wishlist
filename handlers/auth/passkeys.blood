@@ -1,0 +1,85 @@
+namespace blood_wishlist
+
+// Handlers: passkey sign-in and passkey management.
+
+fn handle_passkey_login(mut ctx: Ctx, mut req: http.Request) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let text = try { std.bytes.to_str(req.body_bytes())? } catch { _ => return json_error(422u16, "That passkey didn't work here. If it was removed from your account, sign in with your password.") }
+    let challenge = match ceremony_take(mut ctx, "login") { .Some(c) => c, .None => return json_error(422u16, "That passkey didn't work here. Try again.") }
+    let cred_id = json_get_string(text, "id") ?? return json_error(422u16, "That passkey didn't work here.")
+    let pk = match find_passkey_by_external_id(mut ctx.db, cred_id) {
+        .Some(p) => p,
+        .None => return json_error(404u16, "That passkey didn't work here. If it was removed from your account, sign in with your password."),
+    }
+    let user = match find_user(mut ctx.db, pk.user_id) { .Some(u) => u, .None => return json_error(422u16, "That passkey didn't work here.") }
+    let client_data = match decode_b64url_field(text, "response", "clientDataJSON") { .Some(v) => v, .None => return json_error(422u16, "That passkey didn't work here.") }
+    let auth_data = match decode_b64url_field(text, "response", "authenticatorData") { .Some(v) => v, .None => return json_error(422u16, "That passkey didn't work here.") }
+    let signature = match decode_b64url_field(text, "response", "signature") { .Some(v) => v, .None => return json_error(422u16, "That passkey didn't work here.") }
+    if !verify_client_data(client_data, "webauthn.get", challenge, req) { return json_error(422u16, "That passkey didn't work here.") }
+    let new_count = match verify_authenticator_data(auth_data, req) { .Some(n) => n, .None => return json_error(422u16, "That passkey didn't work here.") }
+    let signed = vec_concat(auth_data, Vec.with_capacity(32))
+    let digest: [u8; 32] = std.crypto.sha256(vec_to_slice(client_data))
+    let signed_data = Vec.with_capacity(signed.len() + 32)
+    for b in signed { signed_data.push(b) }
+    for b in digest { signed_data.push(b) }
+    if !cose_verify(pk.public_key.clone(), pk.algorithm, signature, signed_data) { return json_error(422u16, "That passkey didn't work here.") }
+    if (new_count > 0 || pk.sign_count > 0) && new_count <= pk.sign_count { return json_error(422u16, "That passkey didn't work here.") }
+    update_passkey_use(mut ctx.db, pk, new_count, ctx.now)
+    sign_in_json(mut ctx, user, "/")
+}
+
+fn handle_passkey_register(mut ctx: Ctx, mut req: http.Request) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return json_error(401u16, "Sign in first.") }
+    let text = try { std.bytes.to_str(req.body_bytes())? } catch { _ => return json_error(422u16, "That passkey couldn't be added. Please try again.") }
+    let challenge = match ceremony_take(mut ctx, "registration") { .Some(c) => c, .None => return json_error(422u16, "That passkey couldn't be added. Please try again.") }
+    let reg = match verify_registration_credential(challenge, text, req) {
+        .Some(r) => r,
+        .None => return json_error(422u16, "That passkey couldn't be added. Please try again."),
+    }
+    let name = form_get_or(pairs_from_json(text), "name", passkey_name_from_user_agent(req.header("user-agent") ?? ""))
+    if !create_passkey(mut ctx.db, user.id, reg.cred_id, reg.public_key, reg.algorithm, reg.sign_count, reg.transports, reg.backed_up, name, ctx.now) {
+        return json_error(422u16, "That passkey couldn't be added. Please try again.")
+    }
+    if user.webauthn_id.is_none() { set_user_webauthn_id(mut ctx.db, user.id, b64url_encode(str_bytes("${user.id}")), ctx.now) }
+    json_resp(200u16, "{\"redirect\": \"/account\"}")
+}
+
+fn pairs_from_json(text: str) -> Vec<(str, str)>  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    match json_get_string(text, "name") { .Some(n) => [( "name", n )].to_vec(), .None => Vec.new<(str, str)>() }
+}
+
+fn handle_passkey_options_account(mut ctx: Ctx, mut req: http.Request) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return json_error(401u16, "Sign in first.") }
+    passkey_register_options(mut ctx, req, user, user_passkeys(mut ctx.db, user.id))
+}
+
+fn handle_passkey_update(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    match find_passkey(mut ctx.db, id) {
+        .Some(pk) if pk.user_id == user.id => {
+            let name = squish(form_get_or(pairs, "passkey[name]", ""))
+            if !name.is_empty() {
+                exec_ignore(mut ctx.db, "UPDATE passkeys SET name = ?1 WHERE id = ?2", [p_text(name), p_int(id)])
+                flash_notice(mut ctx, "Passkey renamed.")
+            }
+            redirect("/account")
+        }
+        _ => not_found_page(mut ctx),
+    }
+}
+
+fn handle_passkey_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    match find_passkey(mut ctx.db, id) {
+        .Some(pk) if pk.user_id == user.id => {
+            let methods = (if user_password_set(user) { 1 } else { 0 }) + user_passkeys(mut ctx.db, user.id).len().to_i64()
+            if methods <= 1 {
+                flash_alert(mut ctx, "That's your only way to sign in. Set a password or add another passkey first.")
+                return redirect("/account")
+            }
+            delete_passkey(mut ctx.db, pk)
+            flash_notice(mut ctx, "Passkey removed.")
+            redirect("/account")
+        }
+        _ => not_found_page(mut ctx),
+    }
+}

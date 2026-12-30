@@ -1,0 +1,103 @@
+namespace blood_wishlist
+
+// Utilities: web links (normalizing and checking them).
+
+pub fn has_scheme(s: str) -> bool {
+    if s.is_empty() || !std.text.is_ascii_alpha(s.byte(0)) { return false }
+    let i: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 58 { return true }
+        if !(std.text.is_ascii_alnum(b) || b == 43 || b == 45 || b == 46) { return false }
+        i += 1
+    }
+    false
+}
+
+/// Port of Wish link normalization: bare hosts get https://; scheme-ful links kept as typed.
+pub fn normalize_link2(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    if has_scheme(t) { .Some(t) } else { .Some("https://${strip_leading_slashes(t)}") }
+}
+
+pub fn strip_leading_slashes(s: str) -> str {
+    let i: u64 = 0
+    while i + 1 < s.len() && s.byte(i) == 47 && s.byte(i + 1) == 47 { i += 2 }
+    s[i..s.len()].clone()
+}
+
+pub fn scheme_of(link: str) -> str {
+    let parts = link.split(":")
+    if parts.len() < 2 { return "" }
+    parts[0].clone()
+}
+
+/// Host after scheme://, before /?#; nil if none.
+pub fn host_of(link: str) -> Option<str> {
+    let rest = if has_scheme(link) {
+        let idx = link.find("://") ?? return .None
+        link[idx + 3..link.len()].clone()
+    } else {
+        link
+    }
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47 || b == 63 || b == 35 || b == 64 { end = i; break }
+    }
+    let hostport = rest[0..end].clone()
+    let colon = hostport.find(":") ?? hostport.len()
+    let h = hostport[0..colon].clone()
+    if h.is_empty() { .None } else { .Some(h) }
+}
+
+pub fn link_host_of(url: str) -> str {
+    match host_of(url) {
+        .Some(h) => if h.starts_with("www.") { h[4..h.len()].clone() } else { h },
+        .None => url,
+    }
+}
+
+/// Port of `Wish::WEB_HOST`: dotted labels + TLD of 2+ letters or xn--…
+pub fn valid_web_host(host: str) -> bool {
+    let lower = to_lower_ascii(host)
+    let parts = lower.split(".")
+    if parts.len() < 2 { return false }
+    for i in 0..parts.len() - 1 {
+        let label = parts[i]
+        if label.is_empty() { return false }
+        if !std.text.is_ascii_alnum(label.byte(0)) || !std.text.is_ascii_alnum(label.byte(label.len() - 1)) { return false }
+        for c in label.chars() {
+            if !(std.text.is_alphanumeric(c) || c == '-') { return false }
+        }
+    }
+    let tld = parts[parts.len() - 1]
+    if tld.starts_with("xn--") {
+        tld.len() > 4
+    } else {
+        tld.len() >= 2 && all_letters(tld)
+    }
+}
+
+pub fn all_letters(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        if !std.text.is_alphabetic(c) { return false }
+    }
+    true
+}
+
+/// Returns an error message, or .None when the link is acceptable (blank ok).
+pub fn link_error(link: Option<str>) -> Option<str> {
+    let .Some(l) = link else { return .None }
+    if l.len() > 2000 { return .Some("is too long (maximum is 2000 characters)") }
+    let scheme = scheme_of(l)
+    if scheme != "http" && scheme != "https" {
+        return .Some("must start with http:// or https://")
+    }
+    match host_of(l) {
+        .None => .Some("must start with http:// or https://"),
+        .Some(h) => if valid_web_host(h) { .None } else { .Some("doesn't look like a web address, like amazon.com/kite") },
+    }
+}

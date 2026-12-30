@@ -1,0 +1,105 @@
+namespace blood_wishlist
+
+// HTML views: admin (spaces, people, settings, backup).
+
+pub fn admin_tabs(active: str) -> str {
+    let tabs = [("spaces", "Spaces", "/admin/spaces"), ("invitations", "Invitations", "/admin/invitations"), ("users", "People", "/admin/users"), ("settings", "Settings", "/admin/settings"), ("backup", "Backup", "/admin/backup")]
+    let out = ""
+    for (key, label, href) in tabs {
+        out.push("<a class=\"admin-tab ${if key == active { "is-active" } else { "" }}\" href=\"${href}\">${esc(label)}</a>")
+    }
+    out
+}
+
+pub fn admin_layout(active: str, body: str) -> str {
+    "<nav class=\"admin-tabs\">${admin_tabs(active)}</nav>${body}"
+}
+
+pub fn admin_spaces_view(mut db: bsqlite.Database, spaces: Vec<Space>, current_space_id: i64, csrf: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let rows = ""
+    for sp in spaces {
+        rows.push("<tr><td><a href=\"/admin/spaces/${sp.id}/edit\">${esc(sp.name)}</a>${if sp.id == current_space_id { " (yours)" } else { "" }}</td><td>${sp.members_count}</td><td>${fmt_date_long(civil_from_days(sp.created_at / 86400))}</td><td class=\"table-actions\"><a class=\"btn btn-quiet btn-small\" href=\"/admin/spaces/${sp.id}/edit\">People &amp; invitations</a></td></tr>")
+    }
+    "<h1>Spaces</h1>
+<p class=\"page-intro\">Each family gets its own space. People only ever see the lists in theirs. You see who’s in each one, never their lists.</p>
+<div class=\"table-wrap\"><table><thead><tr><th>Name</th><th>People</th><th>Started</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+<h2>Make a space</h2>
+<p class=\"page-intro\">For another family. You’ll invite its first person next.</p>
+<div class=\"form-card\">
+  ${form_open("/admin/spaces", "post", csrf)}
+    <div class=\"form-field\"><label for=\"space_name\">Name</label><input type=\"text\" name=\"space[name]\" id=\"space_name\" required maxlength=\"80\" placeholder=\"e.g. The Garcias\"></div>
+    <div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("plus", "Make the space")}</button></div>
+  </form>
+</div>"
+}
+
+pub fn admin_users_view(mut db: bsqlite.Database, users: Vec<User>, current: User, csrf: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let rows = ""
+    for u in users {
+        let space_name = match find_space(mut db, u.space_id) { .Some(sp) => sp.name.clone(), .None => "" }
+        let pk_count = passkey_count(mut db, u.id)
+        let methods = ""
+        if !u.password_hash.is_empty() { methods.push("password") }
+        if pk_count > 0 {
+            if !methods.is_empty() { methods.push(" + ") }
+            methods.push("${pk_count} ${if pk_count == 1 { "passkey" } else { "passkeys" }}")
+        }
+        let two_step = if u.otp_enabled_at.is_some() { "<br><small>+ two-step verification</small>" } else { "" }
+        let methods_html = if methods.is_empty() { two_step } else { "${methods}${two_step}" }
+        let admin_cell = if u.id == current.id { "Yes (you)" } else { "${form_open("/admin/users/${u.id}", "patch", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">${if u.admin { "Yes: remove" } else { "No: make admin" }}</button><input type=\"hidden\" name=\"user[admin]\" value=\"${if u.admin { "0" } else { "1" }}\"></form>" }
+        let actions = if u.id == current.id { "" } else {
+            let reset = if pk_count > 0 || u.otp_enabled_at.is_some() { "${form_open("/admin/users/${u.id}/reset_security", "post", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">Reset sign-in</button></form>" } else { "" }
+            "${reset}${form_open("/admin/users/${u.id}/password_link", "post", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">Password reset link</button></form>${form_open("/admin/users/${u.id}", "delete", csrf)}<button type=\"submit\" class=\"btn btn-danger btn-small\">Delete</button></form>"
+        }
+        rows.push("<tr><td>${esc(u.display_name)}<br><small>${esc(u.email)}</small></td><td><a href=\"/admin/spaces/${u.space_id}/edit\">${esc(space_name)}</a>${if u.organizer { "<br><small>organizer</small>" } else { "" }}</td><td>${methods_html}</td><td>${admin_cell}</td><td class=\"table-actions\">${actions}</td></tr>")
+    }
+    "<div class=\"page-header\"><h1>People</h1><a class=\"btn btn-primary\" href=\"/admin/invitations/new\">${icon_labeled("user_plus", "Invite someone")}</a></div>
+<div class=\"table-wrap\"><table><thead><tr><th>Name</th><th>Space</th><th>Signs in with</th><th>Admin</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>"
+}
+
+pub fn admin_settings_view(mut db: bsqlite.Database, secret: str, csrf: str, current_email: str, app_name_v: str, app_url_v: str, smtp_host: str, smtp_port: str, smtp_user: str, smtp_from: str, christmas: bool) -> str needs { std.sys.Fs, std.sys.Env } {
+    let pw_saved = smtp_password(mut db, secret).is_some()
+    let tls = smtp_tls_flag(mut db, secret)
+    let configured = smtp_configured(mut db, secret)
+    let env_override = if std.sys.Env.var("APP_URL").is_some() { " Currently overridden by the APP_URL environment variable." } else { "" }
+    let email_chip = if configured { "<span class=\"status-chip status-completed\">${icon("check")}set up</span>" } else { "<span class=\"status-chip status-undone\">not set up</span>" }
+    "<h1>Settings</h1>
+<div class=\"form-card\">
+  ${form_open("/admin/settings", "patch", csrf)}
+    <div class=\"form-field\"><label for=\"settings_app_name\">App name</label><input type=\"text\" name=\"settings[app_name]\" id=\"settings_app_name\" value=\"${esc(app_name_v)}\" placeholder=\"Wishlists\"></div>
+    <div class=\"form-field\"><label for=\"settings_app_url\">Public address</label><input type=\"url\" name=\"settings[app_url]\" id=\"settings_app_url\" value=\"${esc(app_url_v)}\" placeholder=\"https://wishlists.example.com\"><small>Used for links in emails.${env_override}</small></div>
+    <div class=\"form-field\"><input type=\"checkbox\" name=\"settings[christmas_mode]\" id=\"settings_christmas_mode\" value=\"1\" ${if christmas { "checked" } else { "" }}><label for=\"settings_christmas_mode\">Christmas mode: snow falls on every page, for everyone</label></div>
+    <fieldset class=\"form-field\" id=\"email\">
+      <legend>Email (SMTP)</legend>
+      <p><small>Needed for emailed invitations and password resets. Without it, invitations give you a link to share yourself. Any SMTP service works (your email provider, Resend, Postmark, Mailgun...). SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD and SMTP_FROM environment variables fill in anything left blank.</small></p>
+      <div class=\"form-field\"><label for=\"settings_smtp_host\">SMTP host</label><input type=\"text\" name=\"settings[smtp_host]\" id=\"settings_smtp_host\" value=\"${esc(smtp_host)}\" placeholder=\"smtp.example.com\" autocapitalize=\"none\"></div>
+      <div class=\"form-field\"><label for=\"settings_smtp_port\">SMTP port</label><input type=\"number\" name=\"settings[smtp_port]\" id=\"settings_smtp_port\" value=\"${esc(smtp_port)}\" placeholder=\"587\" min=\"1\" max=\"65535\"></div>
+      <div class=\"form-field\"><label for=\"settings_smtp_user\">SMTP username</label><input type=\"text\" name=\"settings[smtp_user]\" id=\"settings_smtp_user\" value=\"${esc(smtp_user)}\" autocomplete=\"off\" autocapitalize=\"none\"></div>
+      <div class=\"form-field\"><label for=\"settings_smtp_password\">SMTP password</label><input type=\"password\" name=\"settings[smtp_password]\" id=\"settings_smtp_password\" autocomplete=\"new-password\" placeholder=\"${if pw_saved { "Saved; leave blank to keep it" } else { "" }}\">${if pw_saved { "<label class=\"inline-check\"><input type=\"checkbox\" name=\"settings[clear_smtp_password]\" value=\"1\"> Remove the saved password</label>" } else { "" }}</div>
+      <div class=\"form-field\"><label for=\"settings_smtp_from\">From address</label><input type=\"text\" name=\"settings[smtp_from]\" id=\"settings_smtp_from\" value=\"${esc(smtp_from)}\" placeholder=\"Wishlists <wishlists@example.com>\"></div>
+      <div class=\"form-field\"><input type=\"checkbox\" name=\"settings[smtp_tls]\" id=\"settings_smtp_tls\" value=\"1\" ${if tls { "checked" } else { "" }}><label for=\"settings_smtp_tls\">Use implicit TLS (usually port 465; port 587 uses STARTTLS automatically)</label></div>
+    </fieldset>
+    <div class=\"form-actions\"><input type=\"submit\" class=\"btn btn-primary\" value=\"Save settings\"></div>
+  </form>
+</div>
+<div class=\"form-card\">
+  <p>Email is ${email_chip}. Check it by sending a message to <strong>${esc(current_email)}</strong>. Save first.</p>
+  ${form_open("/admin/settings/test_email", "post", csrf)}<button type=\"submit\" class=\"btn\">${icon_labeled("send", "Send test email")}</button></form>
+</div>"
+}
+
+pub fn admin_backup_view(csrf: str) -> str {
+    "<h1>Backup</h1>
+<div class=\"form-card\">
+  <p>Download the whole app as one zip: the database and everyone's photos. Keep it safe.</p>
+  ${form_open("/admin/backup", "post", csrf)}<button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("download", "Download backup")}</button></form>
+</div>
+<div class=\"form-card\">
+  <h2>Restore</h2>
+  <p>Restore replaces everything on this server with what's in the backup. A safety copy of what's here now is saved first.</p>
+  ${form_open_enctype("/admin/backup/restore", csrf)}
+    <div class=\"form-field\"><label for=\"file\">Backup zip</label><input type=\"file\" name=\"file\" id=\"file\" accept=\".zip\" required></div>
+    <div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-danger\">${icon_labeled("upload", "Restore backup")}</button></div>
+  </form>
+</div>"
+}

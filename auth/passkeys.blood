@@ -1,0 +1,77 @@
+namespace blood_wishlist
+
+// Auth data: stored passkeys. Verification lives in passkey/.
+
+pub struct Passkey {
+    pub id: i64,
+    pub user_id: i64,
+    pub external_id: str,
+    pub public_key: Vec<u8>,
+    pub algorithm: i64,
+    pub sign_count: i64,
+    pub transports: Option<str>,
+    pub backed_up: bool,
+    pub name: str,
+    pub last_used_at: Option<i64>,
+    pub created_at: i64,
+}
+
+fn passkey_from_row(row: [bsqlite.OwnedVal]) -> Passkey {
+    let raw = v_blob(row, 3) ?? Vec.new<u8>()
+    let data = Vec.with_capacity(raw.len())
+    for b in raw { data.push(b) }
+    Passkey {
+        id: v_int(row, 0), user_id: v_int(row, 1), external_id: v_text(row, 2), public_key: data,
+        algorithm: v_int(row, 4), sign_count: v_int(row, 5), transports: v_opt_text(row, 6),
+        backed_up: v_bool(row, 7), name: v_text(row, 8), last_used_at: v_opt_int(row, 9),
+        created_at: v_int(row, 10),
+    }
+}
+
+const PASSKEY_COLS: str = "id, user_id, external_id, public_key, algorithm, sign_count, transports, backed_up, name, last_used_at, created_at, updated_at"
+
+pub fn user_passkeys(mut db: bsqlite.Database, user_id: i64) -> Vec<Passkey> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PASSKEY_COLS} FROM passkeys WHERE user_id = ?1 ORDER BY created_at, id", [p_int(user_id)])? } catch { _ => return Vec.new<Passkey>() }
+    let out = Vec.new<Passkey>()
+    for row in rows { out.push(passkey_from_row(row)) }
+    out
+}
+
+pub fn find_passkey_by_external_id(mut db: bsqlite.Database, external_id: str) -> Option<Passkey> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PASSKEY_COLS} FROM passkeys WHERE external_id = ?1", [p_text(external_id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(passkey_from_row(rows[0])) }
+}
+
+pub fn find_passkey(mut db: bsqlite.Database, id: i64) -> Option<Passkey> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${PASSKEY_COLS} FROM passkeys WHERE id = ?1", [p_int(id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(passkey_from_row(rows[0])) }
+}
+
+pub fn passkey_count(mut db: bsqlite.Database, user_id: i64) -> i64 needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT COUNT(*) FROM passkeys WHERE user_id = ?1", [p_int(user_id)])? } catch { _ => return 0 }
+    if rows.is_empty() { 0 } else { v_int(rows[0], 0) }
+}
+
+pub fn create_passkey(mut db: bsqlite.Database, user_id: i64, external_id: str, public_key: Vec<u8>, algorithm: i64, sign_count: i64, transports: Option<str>, backed_up: bool, name: str, now: i64) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "INSERT INTO passkeys (user_id, external_id, public_key, algorithm, sign_count, transports, backed_up, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        [p_int(user_id), p_text(external_id), p_blob(public_key.view_of()), p_int(algorithm), p_int(sign_count), p_opt_text(transports), p_bool(backed_up), p_text(name), p_int(now)]) ?? return false
+    true
+}
+
+pub fn update_passkey_use(mut db: bsqlite.Database, pk: Passkey, sign_count: i64, now: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE passkeys SET sign_count = ?1, last_used_at = ?2, updated_at = ?2 WHERE id = ?3", [p_int(sign_count), p_int(now), p_int(pk.id)])
+}
+
+pub fn delete_passkey(mut db: bsqlite.Database, pk: Passkey) needs { std.sys.Fs } {
+    exec_ignore(mut db, "DELETE FROM passkeys WHERE id = ?1", [p_int(pk.id)])
+}
+
+pub fn delete_all_passkeys(mut db: bsqlite.Database, user_id: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "DELETE FROM passkeys WHERE user_id = ?1", [p_int(user_id)])
+}
+
+pub fn passkey_name_from_user_agent(ua: str) -> str {
+    let device = if ua.contains("iPhone") { "iPhone" } else if ua.contains("iPad") { "iPad" } else if ua.contains("Android") { "Android" } else if ua.contains("Macintosh") || ua.contains("Mac OS X") { "Mac" } else if ua.contains("Windows") { "Windows" } else if ua.contains("CrOS") { "Chromebook" } else if ua.contains("Linux") { "Linux" } else { "Passkey" }
+    let browser = if ua.contains("Edg/") { "Edge" } else if ua.contains("Firefox/") { "Firefox" } else if ua.contains("Chrome/") { "Chrome" } else if ua.contains("Safari/") { "Safari" } else { "" }
+    if browser.is_empty() { device.clone() } else { "${device} · ${browser}" }
+}

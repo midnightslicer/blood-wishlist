@@ -1,0 +1,180 @@
+namespace blood_wishlist
+
+// HTTP layer: the per-request context, response helpers,
+// flashes, form/query parsing, cookies, CSRF, and sign-in.
+//
+// Redirects after POSTs are 303. Routes and dispatch live in
+// server/routes.blood and handlers/dispatch.blood.
+
+pub struct Ctx {
+    pub db: bsqlite.Database,
+    pub secret: str,
+    pub now: i64,
+    pub token: str,
+    pub csrf: str,
+    pub user: Option<User>,
+    pub visitor: str,
+    pub referer: str,
+    pub host: str,
+    pub path: str,
+    pub new_session: bool,
+}
+
+fn db_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("BLOOD_DB_PATH") {
+        .Some(v) if !v.trim().is_empty() => v.trim(),
+        _ => "storage/wishlist.sqlite3",
+    }
+}
+
+fn html_resp(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_added_header("Content-Type", "text/html; charset=utf-8")
+}
+
+fn redirect_to(location: str, status: u16) -> http.Response {
+    http.Response.status(status).with_added_header("Location", location)
+}
+
+fn redirect(location: str) -> http.Response { redirect_to(location, 303) }
+
+fn html_page(mut ctx: Ctx, title: str, body: str, changelog_button: bool) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let notice = session_get(mut ctx.db, ctx.token, "flash_notice")
+    let alert = session_get(mut ctx.db, ctx.token, "flash_alert")
+    session_set(mut ctx.db, ctx.token, "flash_notice", .None, ctx.now)
+    session_set(mut ctx.db, ctx.token, "flash_alert", .None, ctx.now)
+    html_resp(200, layout(mut ctx.db, ctx.secret, ctx.user, ctx.path, ctx.csrf, title, notice, alert, body, changelog_button, ""))
+}
+
+fn html_page_status(mut ctx: Ctx, status: u16, title: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let notice = session_get(mut ctx.db, ctx.token, "flash_notice")
+    let alert = session_get(mut ctx.db, ctx.token, "flash_alert")
+    session_set(mut ctx.db, ctx.token, "flash_notice", .None, ctx.now)
+    session_set(mut ctx.db, ctx.token, "flash_alert", .None, ctx.now)
+    html_resp(status, layout(mut ctx.db, ctx.secret, ctx.user, ctx.path, ctx.csrf, title, notice, alert, body, false, ""))
+}
+
+fn html_resp_nocache(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_added_header("Content-Type", "text/html; charset=utf-8").with_added_header("Cache-Control", "no-store")
+}
+
+fn html_page_nocache(mut ctx: Ctx, title: str, body: str, changelog_button: bool) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let notice = session_get(mut ctx.db, ctx.token, "flash_notice")
+    let alert = session_get(mut ctx.db, ctx.token, "flash_alert")
+    session_set(mut ctx.db, ctx.token, "flash_notice", .None, ctx.now)
+    session_set(mut ctx.db, ctx.token, "flash_alert", .None, ctx.now)
+    html_resp_nocache(200, layout(mut ctx.db, ctx.secret, ctx.user, ctx.path, ctx.csrf, title, notice, alert, body, changelog_button, "<meta name=\"turbo-cache-control\" content=\"no-cache\">"))
+}
+
+fn not_found_page(mut ctx: Ctx) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    html_page_status(mut ctx, 404, "Not found", "<div class=\"empty-state\"><h2>Not found</h2><p>That page doesn't exist here.</p></div>")
+}
+
+fn flash(mut ctx: Ctx, key: str, message: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    session_set(mut ctx.db, ctx.token, key, .Some(message.clone()), ctx.now)
+}
+
+fn flash_notice(mut ctx: Ctx, message: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } { flash(mut ctx, "flash_notice", message) }
+
+fn flash_alert(mut ctx: Ctx, message: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } { flash(mut ctx, "flash_alert", message) }
+
+fn parse_pairs(text: str) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    if text.is_empty() { return out }
+    for part in text.split("&") {
+        if part.is_empty() { continue }
+        let kv = part.split("=")
+        if kv.len() == 1 { out.push((url_decode(kv[0]), "")) } else { out.push((url_decode(kv[0]), url_decode(kv[1]))) }
+    }
+    out
+}
+
+fn parse_form_body(body: [u8]) -> Vec<(str, str)> {
+    let text = try { std.bytes.to_str(body)? } catch { _ => return Vec.new<(str, str)>() }
+    parse_pairs(text)
+}
+
+fn parse_query(req: http.Request) -> Vec<(str, str)> {
+    let q: [u8] = req.query()
+    parse_pairs(try { std.bytes.to_str(q)? } catch { _ => "" })
+}
+
+fn cookie_value(req: http.Request, name: str) -> Option<str> {
+    let header = req.header("cookie") ?? return .None
+    for part in header.split(";") {
+        let trimmed = part.trim()
+        let kv = trimmed.split("=")
+        if kv.len() == 2 && kv[0].trim() == name { return .Some(url_decode(kv[1].trim())) }
+    }
+    .None
+}
+
+fn set_cookie_header(res: http.Response, name: str, value: str, max_age: i64) -> http.Response {
+    res.clone().with_added_header("Set-Cookie", "${name}=${url_encode(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${max_age}")
+}
+
+fn clear_cookie_header(res: http.Response, name: str) -> http.Response {
+    res.clone().with_added_header("Set-Cookie", "${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+fn effective_method(req: http.Request, pairs: Vec<(str, str)>) -> str {
+    match req.method() {
+        http.Method.Post => {
+            match form_get(pairs, "_method") {
+                .Some(m) => to_lower_ascii(m),
+                .None => "post",
+            }
+        }
+        http.Method.Get => "get",
+        http.Method.Put => "put",
+        http.Method.Patch => "patch",
+        http.Method.Delete => "delete",
+        _ => "get",
+    }
+}
+
+fn csrf_ok(mut ctx: Ctx, req: http.Request, pairs: Vec<(str, str)>) -> bool {
+    if ctx.csrf.is_empty() { return false }
+    if req.header("x-csrf-token") is .Some(v) { return v == ctx.csrf }
+    if form_get(pairs, "authenticity_token") is .Some(v) { return v == ctx.csrf }
+    false
+}
+
+fn sign_in_user(mut ctx: Ctx, user: User, remember: bool) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    session_delete_all_for_user(mut ctx.db, user.id)
+    let token = session_create(mut ctx.db, .Some(user.id), ctx.now)
+    let csrf = random_token(24) ?? "csrf"
+    session_set_csrf(mut ctx.db, token, csrf, ctx.now)
+    session_set(mut ctx.db, token, "csrf", .Some(csrf), ctx.now)
+    let res = redirect("/")
+    res = set_cookie_header(res, "session", token, 2592000)
+    if remember {
+        if issue_remember(mut ctx.db, user, ctx.now) is .Some(raw) {
+            res = set_cookie_header(res, "remember", raw, 2592000)
+        }
+    }
+    res
+}
+
+fn sign_in_user_to(mut ctx: Ctx, user: User, remember: bool, location: str) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    session_delete_all_for_user(mut ctx.db, user.id)
+    let token = session_create(mut ctx.db, .Some(user.id), ctx.now)
+    let csrf = random_token(24) ?? "csrf"
+    session_set_csrf(mut ctx.db, token, csrf, ctx.now)
+    session_set(mut ctx.db, token, "csrf", .Some(csrf), ctx.now)
+    let res = redirect(location)
+    res = set_cookie_header(res, "session", token, 2592000)
+    if remember {
+        if issue_remember(mut ctx.db, user, ctx.now) is .Some(raw) {
+            res = set_cookie_header(res, "remember", raw, 2592000)
+        }
+    }
+    res
+}
+
+fn json_resp(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_added_header("Content-Type", "application/json")
+}
+
+fn json_error(status: u16, message: str) -> http.Response {
+    json_resp(status, "{\"error\": \"${esc(message)}\"}")
+}

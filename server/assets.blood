@@ -1,0 +1,28 @@
+namespace blood_wishlist
+
+// HTTP layer: static assets and public files.
+
+fn serve_file(path: str, content_type: str, cache: str) -> http.Response needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read(path)?
+        http.Response.bytes(200u16, data).with_added_header("Content-Type", content_type).with_added_header("Cache-Control", cache)
+    } catch { _ => http.Response.status(404u16).with_added_header("Cache-Control", "no-store") }
+}
+
+fn serve_asset(mut ctx: Ctx, name: str) -> http.Response needs { std.sys.Fs } {
+    if name == "hearth.css" || name == "application.css" || name == "hearth_auth.css" {
+        serve_file("assets/css/${name}", "text/css; charset=utf-8", "public, max-age=3600")
+    } else if name == "application.js" {
+        serve_file("assets/js/${name}", "text/javascript; charset=utf-8", "public, max-age=3600")
+    } else {
+        http.Response.status(404u16).with_added_header("Cache-Control", "no-store")
+    }
+}
+
+fn serve_public(name: str) -> http.Response needs { std.sys.Fs } {
+    if name == "icon.png" { serve_file("public/icon.png", "image/png", "public, max-age=3600") }
+    else if name == "icon.svg" { serve_file("public/icon.svg", "image/svg+xml", "public, max-age=3600") }
+    else if name == "apple-touch-icon.png" { serve_file("public/apple-touch-icon.png", "image/png", "public, max-age=3600") }
+    else if name == "robots.txt" { serve_file("public/robots.txt", "text/plain; charset=utf-8", "public, max-age=3600") }
+    else { http.Response.status(404u16).with_added_header("Cache-Control", "no-store") }
+}

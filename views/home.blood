@@ -1,0 +1,76 @@
+namespace blood_wishlist
+
+// HTML views: home.
+
+pub fn home_view(mut db: bsqlite.Database, secret: str, user: User, my_wishes_count: i64, my_purchases: i64, others: Vec<User>, counts: Vec<(i64, ListCount)>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let christmas = christmas_mode(mut db, secret)
+    let space_name = match find_space(mut db, user.space_id) { .Some(s) => s.name.clone(), .None => "" }
+    let invite_link = if user.organizer { "<a class=\"btn btn-primary\" href=\"/space/invitations/new\">${icon_labeled("user_plus", "Invite someone")}</a>" } else { "" }
+    let shop_link = if my_purchases > 0 { "<a class=\"btn\" href=\"/shopping\">${icon_labeled("shopping_bag", "Your shopping (${my_purchases})")}</a>" } else { "" }
+    let header_actions = if my_purchases > 0 || user.organizer { "<div class=\"header-actions\">${shop_link}${invite_link}</div>" } else { "" }
+    let getting_started = if user_ask_birthday(user) {
+        "<section class=\"checklist\" aria-labelledby=\"checklist-title\">
+          <div class=\"checklist-header\">
+            <h2 id=\"checklist-title\">${icon("sparkles")}Getting started</h2>
+            ${form_open("/getting_started/dismiss", "post", "")}<button type=\"submit\" class=\"btn btn-quiet btn-small\">Hide</button></form>
+          </div>
+          <ol class=\"checklist-steps\">
+            <li class=\"checklist-step\">
+              <span class=\"checklist-mark\" aria-hidden=\"true\"></span>
+              <div class=\"checklist-body\">
+                <strong>Add your birthday</strong>
+                <small>So everyone sees it coming, with time to shop from your list.</small>
+              </div>
+              <a class=\"btn btn-small btn-primary\" href=\"/account#user_birthday\"><span>Add it</span>${icon("arrow_right")}</a>
+            </li>
+          </ol>
+        </section>"
+    } else { "" }
+    let my_stats = if my_wishes_count == 0 {
+        "<span>Nothing on it yet. <strong>Add your first wish</strong></span>"
+    } else {
+        "<span>${pluralize(my_wishes_count, "wish", "wishes")} · <strong>Add more</strong></span>"
+    }
+    let cards = "<a class=\"person-card person-card-link is-me\" href=\"/wishes\" style=\"--user-color: ${esc(user.color)}; --user-fg: ${contrast_color(user.color.clone())}\">
+      <div class=\"person-identity\">${avatar(mut db, user, "person-avatar", false, christmas)}
+        <div class=\"person-meta\"><span class=\"person-name\">Your list</span>${birthday_hint(mut db, user)}</div>
+      </div>
+      <p class=\"person-stats\">${my_stats}${icon("arrow_right")}</p>
+    </a>"
+    for person in others {
+        let total: i64 = 0
+        let open: i64 = 0
+        for (uid, lc) in counts { if uid == person.id { total = lc.wishes; open = lc.open } }
+        let stats = if total == 0 {
+            "<span>Nothing on ${possessive(person.display_name.clone())} list yet.</span>"
+        } else if open == 0 {
+            "<span class=\"status-chip status-completed\">${icon("check")}All bought</span>"
+        } else {
+            "<span>${pluralize(total, "wish", "wishes")} · <strong>${open} up for grabs</strong></span>"
+        }
+        cards.push("<a class=\"person-card person-card-link\" href=\"/people/${person.id}\" style=\"--user-color: ${esc(person.color)}; --user-fg: ${contrast_color(person.color.clone())}\">
+      <div class=\"person-identity\">${avatar(mut db, person, "person-avatar", false, christmas)}
+        <div class=\"person-meta\"><span class=\"person-name\">${esc(person.display_name)}</span>${birthday_hint(mut db, person)}</div>
+      </div>
+      <p class=\"person-stats\">${stats}${icon("arrow_right")}</p>
+    </a>")
+    }
+    let empty_hint = if others.is_empty() {
+        let inner = if user_can_invite(user) {
+            "It's just you so far. <a href=\"/space/invitations/new\">Invite your family</a> so they can see your list (and you theirs)."
+        } else {
+            "It's just you so far. Ask your space's organizer to invite everyone."
+        }
+        "<p class=\"empty-hint\">${icon("user_plus")}<span>${inner}</span></p>"
+    } else { "" }
+    "<div class=\"page-header\">
+      <div>
+        <h1>${esc(space_name)}</h1>
+        <p>Pick someone to see their list. Whatever you buy stays secret from them.</p>
+      </div>
+      ${header_actions}
+    </div>
+    <div class=\"dashboard-grid\">${cards}</div>
+    ${empty_hint}
+    ${getting_started}"
+}

@@ -1,0 +1,71 @@
+namespace blood_wishlist
+
+// Handlers: my list (wishes).
+
+fn wishes_page(mut ctx: Ctx, user: User, form_name: str, form_price: str, form_quantity: str, form_link: str, errors: Vec<str>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    wishes_page_status(mut ctx, user, form_name, form_price, form_quantity, form_link, errors, 200u16)
+}
+
+fn wishes_page_status(mut ctx: Ctx, user: User, form_name: str, form_price: str, form_quantity: str, form_link: str, errors: Vec<str>, status: u16) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let wishes = user_wishes(mut ctx.db, user.id)
+    let received = received_gifts(mut ctx.db, user.id)
+    let members = space_users(mut ctx.db, user.space_id)
+    let others = Vec.new<User>()
+    for m in members { if m.id != user.id { others.push(m.clone()) } }
+    html_page_status(mut ctx, status, "My list", wishes_index_view(mut ctx.db, ctx.secret, user, ctx.csrf, wishes, received, others, form_name, form_price, form_quantity, form_link, errors))
+}
+
+fn handle_wishes_index(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    wishes_page(mut ctx, user, "", "", "", "", Vec.new<str>())
+}
+
+fn handle_wish_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let input = wish_input_from(pairs)
+    if !input.errors.is_empty() {
+        return wishes_page_status(mut ctx, user, input.name, form_get_or(pairs, "wish[price]", ""), form_get_or(pairs, "wish[quantity]", ""), form_get_or(pairs, "wish[link]", ""), input.errors, 422u16)
+    }
+    if create_wish(mut ctx.db, user, input, ctx.now) is .Some(id) {
+        flash_notice(mut ctx, "Added ${input.name} to your list.")
+        redirect("/wishes")
+    } else {
+        wishes_page(mut ctx, user, input.name, form_get_or(pairs, "wish[price]", ""), form_get_or(pairs, "wish[quantity]", ""), form_get_or(pairs, "wish[link]", ""), Vec.new<str>())
+    }
+}
+
+fn handle_wish_edit(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let body = "<h1>Change wish</h1><div class=\"form-card\">${wish_form("/wishes/${wish.id}", ctx.csrf, Vec.new<str>(), wish.name, price_form_value(wish), "${wish.quantity}", wish.link ?? "", "Save", .Some("/wishes"), true)}</div>"
+    html_page(mut ctx, "Change wish", body, false)
+}
+
+fn handle_wish_update(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let input = wish_input_from(pairs)
+    if input.errors.is_empty() && update_wish(mut ctx.db, wish, input, ctx.now) {
+        flash_notice(mut ctx, "Saved.")
+        return redirect("/wishes")
+    }
+    let body = "<h1>Change wish</h1><div class=\"form-card\">${wish_form("/wishes/${wish.id}", ctx.csrf, input.errors, input.name, form_get_or(pairs, "wish[price]", ""), form_get_or(pairs, "wish[quantity]", ""), form_get_or(pairs, "wish[link]", ""), "Save", .Some("/wishes"), false)}</div>"
+    html_page_status(mut ctx, 422u16, "Change wish", body)
+}
+
+fn handle_wish_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let wish = match find_owned_listed_wish(mut ctx.db, user, id) { .Some(w) => w, .None => return not_found_page(mut ctx) }
+    let name = wish.name.clone()
+    take_off_list(mut ctx.db, wish, ctx.now)
+    flash_notice(mut ctx, "Took ${name} off your list.")
+    redirect("/wishes")
+}
+
+fn handle_wish_reorder(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return http.Response.status(401u16) }
+    let ids = Vec.new<i64>()
+    for (k, v) in pairs { if k == "ids[]" { if parse_i64_safe(v) is .Some(n) { ids.push(n) } } }
+    arrange_wishes(mut ctx.db, user, ids)
+    http.Response.status(204u16)
+}

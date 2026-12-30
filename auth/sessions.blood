@@ -1,0 +1,119 @@
+namespace blood_wishlist
+
+// Auth data: sessions and rate limits.
+//
+// Sessions are digest-stored tokens; sign-in links, invitations,
+// passkeys and two-step state live in sibling files.
+
+pub fn hmac_hex(secret: str, message: str) -> str {
+    let key: [u8] = secret
+    let msg: [u8] = message
+    hex_encode(std.crypto.hmac_sha256(key, msg))
+}
+
+pub fn session_digest(secret: str, user: User) -> str {
+    hmac_hex(secret, "session:${user.password_hash}|${user.session_token}")
+}
+
+pub fn session_create(mut db: bsqlite.Database, user_id: Option<i64>, now: i64) -> str needs { std.sys.Fs, std.sys.Random } {
+    let token = random_token(32) ?? "fallback-token"
+    exec_ignore(mut db, "INSERT INTO sessions (token, user_id, csrf, data, created_at, updated_at) VALUES (?1, ?2, NULL, '', ?3, ?3)", [p_text(token), p_opt_int(user_id), p_int(now)])
+    token
+}
+
+pub fn session_lookup(mut db: bsqlite.Database, token: str) -> Option<(Option<i64>, Option<str>, str)> needs { std.sys.Fs } {
+    if token.is_empty() { return .None }
+    let rows = try { query_rows(mut db, "SELECT user_id, csrf, data FROM sessions WHERE token = ?1", [p_text(token)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some((v_opt_int(rows[0], 0), v_opt_text(rows[1 - 1], 1), v_text(rows[0], 2))) }
+}
+
+pub fn session_set_user(mut db: bsqlite.Database, token: str, user_id: Option<i64>, now: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE sessions SET user_id = ?1, updated_at = ?2 WHERE token = ?3", [p_opt_int(user_id), p_int(now), p_text(token)])
+}
+
+pub fn session_set_csrf(mut db: bsqlite.Database, token: str, csrf: str, now: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE sessions SET csrf = ?1, updated_at = ?2 WHERE token = ?3", [p_text(csrf), p_int(now), p_text(token)])
+}
+
+pub fn session_delete(mut db: bsqlite.Database, token: str) needs { std.sys.Fs } {
+    exec_ignore(mut db, "DELETE FROM sessions WHERE token = ?1", [p_text(token)])
+}
+
+pub fn session_delete_all_for_user(mut db: bsqlite.Database, user_id: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "DELETE FROM sessions WHERE user_id = ?1", [p_int(user_id)])
+}
+
+fn session_data_get(data: str, key: str) -> Option<str> {
+    for line in data.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() == 2 && parts[0] == key { return .Some(url_decode(parts[1])) }
+    }
+    .None
+}
+
+fn session_data_set(data: str, key: str, value: Option<str>) -> str {
+    let out = ""
+    let wrote = false
+    for line in data.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() == 2 && parts[0] == key {
+            if value is .Some(v) {
+                out.push("${key}\t${url_encode(v)}\n"); wrote = true
+            }
+        } else {
+            out.push("${line}\n")
+        }
+    }
+    if value is .Some(v) && !wrote { out.push("${key}\t${url_encode(v)}\n") }
+    out
+}
+
+pub fn session_get(mut db: bsqlite.Database, token: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    match session_lookup(mut db, token) {
+        .Some((_, _, data)) => session_data_get(data, key),
+        .None => .None,
+    }
+}
+
+pub fn session_set(mut db: bsqlite.Database, token: str, key: str, value: Option<str>, now: i64) needs { std.sys.Fs } {
+    match session_lookup(mut db, token) {
+        .Some((_, _, data)) => {
+            let new_data = session_data_set(data, key, value)
+            exec_ignore(mut db, "UPDATE sessions SET data = ?1, updated_at = ?2 WHERE token = ?3", [p_text(new_data), p_int(now), p_text(token)])
+        }
+        .None => (),
+    }
+}
+
+pub fn rate_ok(mut db: bsqlite.Database, visitor: str, action: str, limit: i64, window_secs: i64, now: i64) -> bool needs { std.sys.Fs } {
+    let window_start = (now / window_secs) * window_secs
+    let rows = try { query_rows(mut db, "SELECT count FROM rate_limits WHERE visitor = ?1 AND action = ?2 AND window_start = ?3", [p_text(visitor), p_text(action), p_int(window_start)])? } catch { _ => return true }
+    if rows.is_empty() {
+        exec_ignore(mut db, "INSERT INTO rate_limits (visitor, action, window_start, count) VALUES (?1, ?2, ?3, 1)", [p_text(visitor), p_text(action), p_int(window_start)])
+        true
+    } else if v_int(rows[0], 0) >= limit {
+        false
+    } else {
+        exec_ignore(mut db, "UPDATE rate_limits SET count = count + 1 WHERE visitor = ?1 AND action = ?2 AND window_start = ?3", [p_text(visitor), p_text(action), p_int(window_start)])
+        true
+    }
+}
+
+pub fn visitor_key(remote: str) -> str {
+    // IPv6: /64 prefix, so rotating the last 64 bits doesn't reset limits.
+    if remote.contains(":") {
+        let parts = remote.split(":")
+        let out = ""
+        let n: i64 = 0
+        for p in parts {
+            if n >= 4 { break }
+            if !out.is_empty() { out.push_char(char_of_byte(58)) }
+            out.push(p)
+            n += 1
+        }
+        out
+    } else {
+        remote.clone()
+    }
+}

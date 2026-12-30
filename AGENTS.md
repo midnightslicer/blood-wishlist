@@ -45,13 +45,32 @@ another user buys one of their wishes (strip CSRF tokens first).
 
 ## Structure
 
+One package (`blood_wishlist`, one namespace) split into topic folders;
+files in subfolders keep the parent namespace, so handlers, domain and
+views still call each other by short name. Entry is `blood_wishlist.main`.
+
 - `main.blood`: migrate, seed, serve, daily-jobs tick.
-- `server.blood`: HTTP layer, `Ctx`, routes (numeric `route_id`), dispatch
-  CSRF/setup gates, static assets.
-- `handlers.blood` / `auth_handlers.blood`: page and auth handlers.
-- `domain*.blood`: wishes, purchases, gifts, CSV import, daily jobs.
-- `auth_data.blood`: sessions, invitations, sign-in links, passkeys,
-  TOTP state, setup code. `passkey.blood`: CBOR/COSE verification.
-  `qr.blood`: inline-SVG QR encoder. `db.blood`: bsqlite wrapper.
-- `views.blood` / `views2.blood`: layout, pages, auth pages.
-- `util_tests.blood`: unit tests (dates, price, TOTP, multipart, …).
+- `server/`: HTTP layer. `context.blood` (`Ctx`, responses, flashes, CSRF,
+  parsing), `assets.blood` (static files), `routes.blood` (per-request
+  setup and the route table, numeric `route_id`s).
+- `handlers/`: page handlers by area (home, wishes, purchases, people,
+  import, media, invitations, helpers) plus `dispatch.blood` (daily-jobs
+  tick and request dispatch). `handlers/auth/`: sign-in, passwords,
+  email sign-in, setup, invitations, account, passkeys, admin.
+- `domain/`: wishes, tracking, purchases, status/list counts, gifts,
+  CSV import, daily-jobs selection.
+- `store/`: SQLite store by table: settings, users, spaces, photos.
+- `db/`: bsqlite wrapper (`db.blood`) and secret-key/encryption
+  (`secrets.blood`).
+- `auth/`: auth data layer: sessions, invitations, sign-in links,
+  passkeys, password reset/remember-me, two-step verification.
+- `passkey/`: WebAuthn: CBOR/COSE verification (`cbor.blood`) and
+  ceremonies (`ceremony.blood`).
+- `views/`: HTML views by page: layout, home, wishes, people, shared,
+  auth, account, admin.
+- `util/`: shared helpers (text, money, date, link, encoding, crypto,
+  forms) and `util_tests.blood` (unit tests: dates, price, TOTP,
+  multipart, …).
+- Root single-purpose files: `mail.blood`, `icons.blood`, `theme.blood`,
+  `wreath.blood`, `qr.blood` (inline-SVG QR encoder), `backup/`
+  (backup/restore, including Rails-backup import).

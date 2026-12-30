@@ -1,0 +1,85 @@
+namespace blood_wishlist
+
+// Domain: tracking numbers and their display links (ports Tracking).
+
+fn all_ascii_digits(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() { if !std.text.is_ascii_digit(b[i]) { return false } }
+    true
+}
+
+fn all_ascii_digits_range(s: str, from: u64, to: u64) -> bool {
+    let b: [u8] = s
+    for i in from..to { if !std.text.is_ascii_digit(b[i]) { return false } }
+    true
+}
+
+fn all_ascii_alnum_range(s: str, from: u64) -> bool {
+    let b: [u8] = s
+    for i in from..b.len() { if !std.text.is_ascii_alnum(b[i]) { return false } }
+    true
+}
+
+pub struct TrackingInfo {
+    pub text: str,
+    pub url: Option<str>,
+    pub label: str,
+    pub problem: Option<str>,
+}
+
+fn tracking_linkish(s: str) -> bool {
+    if has_scheme(s) { return true }
+    let first = s.split("/")[0]
+    let parts = first.split(".")
+    parts.len() >= 2 && parts[parts.len() - 1].len() >= 2 && all_letters(parts[parts.len() - 1])
+}
+
+pub fn tracking_normalize(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    if tracking_linkish(t) {
+        if has_scheme(t) { .Some(t.clone()) } else { .Some("https://${strip_leading_slashes(t)}") }
+    } else {
+        let out = ""
+        for c in t.chars() {
+            if c != ' ' && c != '-' && c != '\t' { out.push_char(c) }
+        }
+        .Some(std.text.ascii_upper_str(out))
+    }
+}
+
+pub fn tracking_info(raw: Option<str>) -> Option<TrackingInfo> {
+    let text = raw ?? return .None
+    if text.len() > 2000 { return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("is too long") }) }
+    if has_scheme(text) {
+        let scheme = scheme_of(text)
+        if scheme != "http" && scheme != "https" {
+            return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("link must start with http:// or https://") })
+        }
+        if host_of(text) is .Some(h) {
+            if !valid_web_host(h) {
+                return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("link doesn't look like a web address") })
+            }
+        } else {
+            return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("isn't a link we can open") })
+        }
+        let label = match host_of(text) { .Some(h) => if h.starts_with("www.") { h[4..].clone() } else { h.clone() }, .None => text.clone() }
+        return .Some(TrackingInfo { text: text.clone(), url: .Some(text.clone()), label, problem: .None })
+    }
+    if text.len() > 60 {
+        return .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .Some("number is too long (paste a link instead?)") })
+    }
+    if text.starts_with("1Z") && text.len() == 18 && all_ascii_alnum_range(text, 2) {
+        return .Some(TrackingInfo { text: text.clone(), url: .Some("https://www.ups.com/track?tracknum=${url_encode(text)}"), label: "UPS ${text}", problem: .None })
+    }
+    if (text.starts_with("9") && text.len() >= 21 && text.len() <= 26 && all_ascii_digits(text)) || (text.len() == 13 && all_ascii_digits(text) || text.len() == 16 && all_ascii_digits(text)) {
+        let is_usps = text.starts_with("9") && text.len() >= 21 && text.len() <= 26 && all_ascii_digits(text)
+        let is_fedex = (text.len() == 12 || text.len() == 15) && all_ascii_digits(text)
+        if is_usps { return .Some(TrackingInfo { text: text.clone(), url: .Some("https://tools.usps.com/go/TrackConfirmAction?tLabels=${url_encode(text)}"), label: "USPS ${text}", problem: .None }) }
+        if is_fedex { return .Some(TrackingInfo { text: text.clone(), url: .Some("https://www.fedex.com/fedextrack/?trknbr=${url_encode(text)}"), label: "FedEx ${text}", problem: .None }) }
+    }
+    if text.len() == 13 && all_ascii_digits_range(text, 2, 11) && text.ends_with("US") {
+        return .Some(TrackingInfo { text: text.clone(), url: .Some("https://tools.usps.com/go/TrackConfirmAction?tLabels=${url_encode(text)}"), label: "USPS ${text}", problem: .None })
+    }
+    .Some(TrackingInfo { text: text.clone(), url: .None, label: text.clone(), problem: .None })
+}

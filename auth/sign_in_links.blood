@@ -1,0 +1,66 @@
+namespace blood_wishlist
+
+// Auth data: passwordless sign-in links (HMAC-signed, single use).
+
+pub struct SignInLink {
+    pub id: i64,
+    pub user_id: i64,
+    pub code_attempts: i64,
+    pub expires_at: i64,
+}
+
+pub fn issue_sign_in_link(mut db: bsqlite.Database, secret: str, user: User, ttl_secs: i64, with_code: bool, now: i64) -> Option<(str, Option<str>)> needs { std.sys.Fs, std.sys.Random } {
+    exec_ignore(mut db, "DELETE FROM sign_in_links WHERE user_id = ?1 AND expires_at <= ?2", [p_int(user.id), p_int(now)])
+    let raw = random_token(32) ?? return .None
+    let code: Option<str> = .None
+    let code_digest: Option<str> = match with_code {
+        true => {
+            let n = try { random_bytes(2)? } catch { _ => return .None }
+            let v = (n[0].to_i64() * 256 + n[1].to_i64()) % 1000000
+            let c = if v < 100000 { "0${v}" } else { "${v}" }
+            let digest = hmac_hex(secret, "sign-in-link:code:${c}")
+            code = .Some(c)
+            .Some(digest)
+        }
+        false => .None,
+    }
+    let _ = exec_p(mut db, "INSERT INTO sign_in_links (user_id, token_digest, code_digest, code_attempts, expires_at, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?5)",
+        [p_int(user.id), p_text(hmac_hex(secret, "sign-in-link:token:${raw}")), p_opt_text(code_digest), p_int(now + ttl_secs), p_int(now)]) ?? return .None
+    .Some((raw, code))
+}
+
+pub fn can_email_sign_in_link(mut db: bsqlite.Database, user_id: i64, now: i64) -> bool needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT COUNT(*) FROM sign_in_links WHERE user_id = ?1 AND code_digest IS NOT NULL AND expires_at > ?2", [p_int(user_id), p_int(now)])? } catch { _ => return false }
+    if rows.is_empty() { true } else { v_int(rows[0], 0) < 3 }
+}
+
+pub fn find_live_sign_in_link(mut db: bsqlite.Database, secret: str, raw: str, now: i64) -> Option<SignInLink> needs { std.sys.Fs } {
+    if raw.is_empty() { return .None }
+    let rows = try { query_rows(mut db, "SELECT id, user_id, code_attempts, expires_at FROM sign_in_links WHERE token_digest = ?1 AND expires_at > ?2", [p_text(hmac_hex(secret, "sign-in-link:token:${raw}")), p_int(now)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(SignInLink { id: v_int(rows[0], 0), user_id: v_int(rows[0], 1), code_attempts: v_int(rows[0], 2), expires_at: v_int(rows[0], 3) }) }
+}
+
+pub fn claim_sign_in_link(mut db: bsqlite.Database, link: SignInLink, now: i64) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "DELETE FROM sign_in_links WHERE id = ?1 AND expires_at > ?2", [p_int(link.id), p_int(now)]) ?? return false
+    exec_ignore(mut db, "DELETE FROM sign_in_links WHERE user_id = ?1", [p_int(link.user_id)])
+    true
+}
+
+pub fn claim_sign_in_link_with_code(mut db: bsqlite.Database, secret: str, link: SignInLink, code: str, now: i64) -> bool needs { std.sys.Fs } {
+    if link.expires_at <= now { return false }
+    let digits = ""
+    let cb: [u8] = code
+    for i in 0..cb.len() {
+        if std.text.is_ascii_digit(cb[i]) { digits.push_char(char_of_byte(cb[i])) }
+    }
+    let rows = try { query_rows(mut db, "SELECT code_digest FROM sign_in_links WHERE id = ?1", [p_int(link.id)])? } catch { _ => return false }
+    if rows.is_empty() || v_opt_text(rows[0], 0).is_none() { return false }
+    let counted = try { exec_p(mut db, "UPDATE sign_in_links SET code_attempts = code_attempts + 1 WHERE id = ?1 AND code_attempts < 5", [p_int(link.id)])? } catch { _ => return false }
+    if counted == 0 { return false }
+    let stored = v_opt_text(rows[0], 0) ?? return false
+    if stored == hmac_hex(secret, "sign-in-link:code:${digits}") { claim_sign_in_link(mut db, link, now) } else { false }
+}
+
+pub fn delete_sign_in_links_for_user(mut db: bsqlite.Database, user_id: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "DELETE FROM sign_in_links WHERE user_id = ?1", [p_int(user_id)])
+}

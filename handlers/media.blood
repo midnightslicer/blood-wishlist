@@ -1,0 +1,21 @@
+namespace blood_wishlist
+
+// Handlers: profile photos and wreaths.
+
+fn handle_photo(mut ctx: Ctx, user_id: i64, version: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let allowed = user.admin || user_id == user.id || match find_user(mut ctx.db, user_id) { .Some(p) => p.space_id == user.space_id, .None => false }
+    if !allowed { return http.Response.status(404u16) }
+    match photo_for_user(mut ctx.db, user_id) {
+        .Some(p) if p.version == version => http.Response.bytes(200u16, p.data).with_added_header("Content-Type", p.content_type).with_added_header("Cache-Control", "private, max-age=31536000, immutable"),
+        _ => http.Response.status(404u16),
+    }
+}
+
+fn handle_wreath(mut ctx: Ctx, version: i64, id_raw: str) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let _ = user
+    let id = parse_i64_safe(id_raw) ?? return http.Response.status(404u16)
+    if version != 1 { return http.Response.status(404u16) }
+    http.Response.text(200u16, wreath_svg(id)).with_added_header("Content-Type", "image/svg+xml").with_added_header("Cache-Control", "private, max-age=31536000, immutable")
+}

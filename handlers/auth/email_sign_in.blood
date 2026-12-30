@@ -1,0 +1,110 @@
+namespace blood_wishlist
+
+// Handlers: passwordless sign-in by email (link and code).
+
+fn handle_email_sign_in_new(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if ctx.user.is_some() { return redirect("/") }
+    html_page(mut ctx, "Sign in with email", email_sign_in_new_view(ctx.csrf), false)
+}
+
+fn handle_email_sign_in_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if !rate_ok(mut ctx.db, ctx.visitor, "email-sign-in", 5, 900, ctx.now) {
+        flash_alert(mut ctx, "Too many sign-in emails asked for. Wait a few minutes and try again.")
+        return redirect("/users/email_sign_in/new")
+    }
+    let email = to_lower_ascii(squish(form_get_or(pairs, "email", form_get_or(pairs, "user[email]", ""))))
+    if email.is_empty() {
+        return html_page_status(mut ctx, 422u16, "Sign in with email", email_sign_in_new_view(ctx.csrf))
+    }
+    let ids = ""
+    let prev_at = parse_i64_safe(session_get(mut ctx.db, ctx.token, "email_sign_in_at") ?? "") ?? 0
+    if ctx.now - prev_at < 1200 && session_get(mut ctx.db, ctx.token, "email_sign_in_email") == .Some(email.clone()) {
+        ids = session_get(mut ctx.db, ctx.token, "email_sign_in_ids") ?? ""
+    }
+    if find_user_by_email(mut ctx.db, email.clone()) is .Some(u) {
+        if can_email_sign_in_link(mut ctx.db, u.id, ctx.now) {
+            if issue_sign_in_link(mut ctx.db, ctx.secret, u, 1200, true, ctx.now) is .Some((raw, code)) {
+                mail_sign_in_link(mut ctx.db, ctx.secret, u, raw, code)
+            }
+        }
+    }
+    let rows = try { query_rows(mut ctx.db, "SELECT id FROM sign_in_links WHERE user_id IN (SELECT id FROM users WHERE lower(email) = ?1) AND code_digest IS NOT NULL AND expires_at > ?2 ORDER BY id DESC", [p_text(email), p_int(ctx.now)])? } catch { _ => Vec.new<Vec<bsqlite.OwnedVal>>() }
+    let id_list = ""
+    for i in 0..rows.len() {
+        if i >= 3 { break }
+        if !id_list.is_empty() { id_list.push(",") }
+        id_list.push("${v_int(rows[i], 0)}")
+    }
+    if id_list.is_empty() && !ids.is_empty() { id_list = ids }
+    session_set(mut ctx.db, ctx.token, "email_sign_in_email", .Some(email), ctx.now)
+    session_set(mut ctx.db, ctx.token, "email_sign_in_ids", .Some(id_list), ctx.now)
+    session_set(mut ctx.db, ctx.token, "email_sign_in_at", .Some("${ctx.now}"), ctx.now)
+    redirect("/users/email_sign_in")
+}
+
+fn handle_email_sign_in_show(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if ctx.user.is_some() { return redirect("/") }
+    match session_get(mut ctx.db, ctx.token, "email_sign_in_email") {
+        .Some(email) => html_page(mut ctx, "Check your email", email_sign_in_show_view(email, ctx.csrf), false),
+        .None => { flash_alert(mut ctx, "Start again: enter your email first."); redirect("/users/email_sign_in/new") }
+    }
+}
+
+fn handle_email_sign_in_code(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if !rate_ok(mut ctx.db, ctx.visitor, "email-sign-in-code", 10, 600, ctx.now) {
+        flash_alert(mut ctx, "Too many attempts. Wait a few minutes and try again.")
+        return redirect("/users/email_sign_in")
+    }
+    let ids_raw = session_get(mut ctx.db, ctx.token, "email_sign_in_ids") ?? ""
+    let code = form_get_or(pairs, "code", "")
+    for id_raw in ids_raw.split(",") {
+        if id_raw.trim().is_empty() { continue }
+        let link_id = parse_i64_safe(id_raw.trim()) ?? continue
+        let rows = try { query_rows(mut ctx.db, "SELECT id, user_id, code_attempts, expires_at FROM sign_in_links WHERE id = ?1 AND code_digest IS NOT NULL AND expires_at > ?2", [p_int(link_id), p_int(ctx.now)])? } catch { _ => Vec.new<Vec<bsqlite.OwnedVal>>() }
+        if rows.is_empty() { continue }
+        let link = SignInLink { id: v_int(rows[0], 0), user_id: v_int(rows[0], 1), code_attempts: v_int(rows[0], 2), expires_at: v_int(rows[0], 3) }
+        if claim_sign_in_link_with_code(mut ctx.db, ctx.secret, link, code, ctx.now) {
+            if find_user(mut ctx.db, link.user_id) is .Some(u) {
+                session_set(mut ctx.db, ctx.token, "email_sign_in_email", .None, ctx.now)
+                session_set(mut ctx.db, ctx.token, "email_sign_in_ids", .None, ctx.now)
+                return sign_in_user(mut ctx, u, false)
+            }
+        }
+    }
+    let email = session_get(mut ctx.db, ctx.token, "email_sign_in_email") ?? ""
+    html_page_status(mut ctx, 422u16, "Check your email", email_sign_in_show_view(email, ctx.csrf))
+}
+
+fn handle_sign_in_link_show(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    match form_get(pairs, "token") {
+        .Some(raw) => match find_live_sign_in_link(mut ctx.db, ctx.secret, raw, ctx.now) {
+            .Some(link) => match find_user(mut ctx.db, link.user_id) {
+                .Some(u) => html_page(mut ctx, "Sign in", sign_in_link_view(u.email, ctx.csrf), false),
+                .None => { flash_alert(mut ctx, "That sign-in link has expired. Ask for a new one."); redirect("/users/sign_in") }
+            },
+            .None => { flash_alert(mut ctx, "That sign-in link has expired. Ask for a new one."); redirect("/users/sign_in") }
+        },
+        .None => redirect("/users/sign_in"),
+    }
+}
+
+fn handle_sign_in_link_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    match form_get(pairs, "token") {
+        .Some(raw) => match find_live_sign_in_link(mut ctx.db, ctx.secret, raw, ctx.now) {
+            .Some(link) => match find_user(mut ctx.db, link.user_id) {
+                .Some(u) => {
+                    if claim_sign_in_link(mut ctx.db, link, ctx.now) {
+                        session_set(mut ctx.db, ctx.token, "email_sign_in_email", .None, ctx.now)
+                        sign_in_user(mut ctx, u, false)
+                    } else {
+                        flash_alert(mut ctx, "That sign-in link has expired. Ask for a new one.")
+                        redirect("/users/sign_in")
+                    }
+                }
+                .None => redirect("/users/sign_in"),
+            },
+            .None => { flash_alert(mut ctx, "That sign-in link has expired. Ask for a new one."); redirect("/users/sign_in") }
+        },
+        .None => redirect("/users/sign_in"),
+    }
+}

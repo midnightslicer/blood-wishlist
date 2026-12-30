@@ -1,0 +1,107 @@
+namespace blood_wishlist
+
+// Utilities: plain text handling (escaping, case, parsing).
+
+/// HTML-escape user text for interpolation into markup.
+pub fn esc(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        match c {
+            '&' => out.push("&amp;"),
+            '<' => out.push("&lt;"),
+            '>' => out.push("&gt;"),
+            '"' => out.push("&quot;"),
+            '\'' => out.push("&#39;"),
+            _ => out.push_char(c),
+        }
+    }
+    out
+}
+
+pub fn squish(s: str) -> str {
+    let out = ""
+    let pending = false
+    for c in s.chars() {
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            pending = true
+        } else {
+            if pending && out.len() > 0 { out.push(" ") }
+            out.push_char(c)
+            pending = false
+        }
+    }
+    out
+}
+
+pub fn trim_or(s: str, dflt: str) -> str {
+    let t = s.trim()
+    if t.is_empty() { dflt } else { t }
+}
+
+pub fn parse_i64_safe(s: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(s.trim())?) } catch { _ => .None }
+}
+
+pub fn parse_u64_safe(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s.trim())?) } catch { _ => .None }
+}
+
+pub fn parse_hex_u64(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.len() < 3 || t[0..2] != "0x" { return .None }
+    let v: u64 = 0
+    for i in 2..t.len() {
+        let d = hex_value(t.byte(i).to_u32()) ?? return .None
+        v = v * 16 + d.to_u64()
+    }
+    .Some(v)
+}
+
+pub fn char_of_byte(b: u8) -> std.text.Char {
+    std.text.Char.check(b.to_u32()) ?? '?'
+}
+
+pub fn to_lower_ascii(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        out.push_char(if c >= 'A' && c <= 'Z' { std.text.lower_char(c) } else { c })
+    }
+    out
+}
+
+pub fn eq_ci(a: str, b: str) -> bool { to_lower_ascii(a) == to_lower_ascii(b) }
+
+pub fn pluralize(n: i64, singular: str, plural: str) -> str {
+    if n == 1 { "1 $singular" } else { "${n} $plural" }
+}
+
+pub fn possessive(name: str) -> str {
+    if name.ends_with("s") { "${name}'" } else { "${name}'s" }
+}
+
+pub fn initials(name: str) -> str {
+    let parts = Vec.new<str>()
+    for w in name.split(" ") {
+        if !w.trim().is_empty() { parts.push(w.trim()) }
+    }
+    if parts.is_empty() { return "?" }
+    let first = std.text.decode_char(parts[0], 0).c
+    let out = ""
+    out.push_char(std.text.upper_char(first))
+    if parts.len() >= 2 {
+        let second = std.text.decode_char(parts[1], 0).c
+        out.push_char(std.text.upper_char(second))
+    }
+    out
+}
+
+pub fn contrast_color(hex: str) -> str {
+    let h = hex.trim()
+    let h = if h.starts_with("#") { h[1..h.len()].clone() } else { h }
+    if h.len() != 6 { return "#ffffff" }
+    let r = parse_hex_u64("0x$h[0..2]") ?? return "#ffffff"
+    let g = parse_hex_u64("0x$h[2..4]") ?? return "#ffffff"
+    let b = parse_hex_u64("0x$h[4..6]") ?? return "#ffffff"
+    let lum = (0.2126 * r.to_f64() + 0.7152 * g.to_f64() + 0.0722 * b.to_f64()) / 255.0
+    if lum > 0.55 { "#111827" } else { "#ffffff" }
+}

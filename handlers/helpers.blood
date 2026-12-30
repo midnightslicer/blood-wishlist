@@ -1,0 +1,26 @@
+namespace blood_wishlist
+
+// Page-handler helpers shared across handler files.
+
+fn need_user(mut ctx: Ctx) -> Option<User> {
+    match ctx.user { .Some(u) => .Some(u.clone()), .None => .None }
+}
+
+fn back_or(mut ctx: Ctx, fallback: str) -> str {
+    if ctx.referer.starts_with("/") && !ctx.referer.contains("..") { ctx.referer.clone() } else { fallback }
+}
+
+fn wish_input_from(pairs: [(str, str)]) -> WishInput {
+    validate_wish(
+        form_get_or(pairs, "wish[name]", ""),
+        form_get_or(pairs, "wish[price]", ""),
+        form_get_or(pairs, "wish[link]", ""),
+        form_get(pairs, "wish[quantity]"),
+    )
+}
+
+fn price_form_value(w: Wish) -> str {
+    match parse_price("${w.price_cents / 100}.${if w.price_cents % 100 < 10 { "0${w.price_cents % 100}" } else { "${w.price_cents % 100}" }}") {
+        _ => "${w.price_cents / 100}.${if w.price_cents % 100 < 10 { "0${w.price_cents % 100}" } else { "${w.price_cents % 100}" }}",
+    }
+}

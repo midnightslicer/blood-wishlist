@@ -1,0 +1,139 @@
+namespace blood_wishlist
+
+// Utilities: calendar dates and relative times.
+
+/// A calendar date (own type: `std.time.Date` fields are opaque).
+@derive(Copy, Eq, Show)
+pub struct D {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+pub fn is_leap(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap(year) { 29 } else { 28 },
+        _ => 30,
+    }
+}
+
+pub fn date_valid(year: i32, month: u8, day: u8) -> bool {
+    month >= 1 && month <= 12 && day >= 1 && day <= days_in_month(year, month)
+}
+
+pub fn parse_date(s: str) -> Option<D> {
+    let t = s.trim()
+    if t.len() != 10 || t.byte(4) != 45 || t.byte(7) != 45 { return .None }
+    let y = parse_i64_safe(t[0..4].clone()) ?? return .None
+    let m = parse_u64_safe(t[5..7].clone()) ?? return .None
+    let d = parse_u64_safe(t[8..10].clone()) ?? return .None
+    if !date_valid(y.to_i32(), m.to_u8(), d.to_u8()) { return .None }
+    .Some(D { year: y.to_i32(), month: m.to_u8(), day: d.to_u8() })
+}
+
+/// Rails `datetime(6)` text ("2026-12-05 15:24:59.534565", or a `T`
+/// separator) to Unix seconds. Anything else is .None.
+pub fn parse_datetime(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.len() < 19 || t.byte(4) != 45 || t.byte(7) != 45 { return .None }
+    if t.byte(10) != 32 && t.byte(10) != 84 { return .None }
+    if t.byte(13) != 58 || t.byte(16) != 58 { return .None }
+    let y = parse_i64_safe(t[0..4].clone()) ?? return .None
+    let m = parse_u64_safe(t[5..7].clone()) ?? return .None
+    let d = parse_u64_safe(t[8..10].clone()) ?? return .None
+    let hh = parse_i64_safe(t[11..13].clone()) ?? return .None
+    let mm = parse_i64_safe(t[14..16].clone()) ?? return .None
+    let ss = parse_i64_safe(t[17..19].clone()) ?? return .None
+    if !date_valid(y.to_i32(), m.to_u8(), d.to_u8()) { return .None }
+    if hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59 { return .None }
+    .Some(days_from_civil(D { year: y.to_i32(), month: m.to_u8(), day: d.to_u8() }) * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
+pub fn fmt_date(d: D) -> str {
+    let year = d.year
+    let month = d.month
+    let day = d.day
+    let m = if month < 10 { "0$month" } else { "$month" }
+    let dd = if day < 10 { "0$day" } else { "$day" }
+    "$year-$m-$dd"
+}
+
+pub fn month_name(month: u8) -> str {
+    match month {
+        1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun",
+        7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec",
+    }
+}
+
+/// Rails `%b %-d, %Y`: "Dec 29, 2026".
+pub fn fmt_date_long(d: D) -> str {
+    let name = month_name(d.month)
+    let day = d.day
+    let year = d.year
+    "$name $day, $year"
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's algorithm).
+pub fn days_from_civil(d: D) -> i64 {
+    let y: i64 = if d.month <= 2 { d.year.to_i64() - 1 } else { d.year.to_i64() }
+    let era: i64 = if y >= 0 { y } else { y - 399 } / 400
+    let yoe: i64 = y - era * 400
+    let mp: i64 = if d.month > 2 { d.month.to_i64() - 3 } else { d.month.to_i64() + 9 }
+    let doy: i64 = (153 * mp + 2) / 5 + d.day.to_i64() - 1
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+pub fn civil_from_days(z: i64) -> D {
+    let zz = z + 719468
+    let era = if zz >= 0 { zz } else { zz - 146096 } / 146097
+    let doe = zz - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    D { year: (if m <= 2 { y + 1 } else { y }).to_i32(), month: m.to_u8(), day: d.to_u8() }
+}
+
+pub fn add_days(d: D, n: i64) -> D { civil_from_days(days_from_civil(d) + n) }
+
+pub fn diff_days(a: D, b: D) -> i64 { days_from_civil(a) - days_from_civil(b) }
+
+pub fn ago_text(when: i64, now: i64) -> str {
+    let secs = now - when
+    if secs < 60 { "just now" }
+    else if secs < 3600 { "${secs / 60} ${if secs / 60 == 1 { "minute" } else { "minutes" }} ago" }
+    else if secs < 86400 { "${secs / 3600} ${if secs / 3600 == 1 { "hour" } else { "hours" }} ago" }
+    else if secs < 86400 * 30 { "${secs / 86400} ${if secs / 86400 == 1 { "day" } else { "days" }} ago" }
+    else { fmt_date_long(civil_from_days(when / 86400)) }
+}
+
+pub fn today() -> D needs { std.sys.Clock } {
+    civil_from_days(std.time.wall_ns() / 86400000000000)
+}
+
+pub fn unix_now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1000000000 }
+
+/// Next occurrence of month/day on or after `from` (Feb 29 -> Mar 1 in common years).
+pub fn next_birthday(birthday: D, from: D) -> D {
+    let year = from.year
+    loop {
+        let cand = if birthday.month == 2 && birthday.day == 29 && !is_leap(year) {
+            D { year, month: 3, day: 1 }
+        } else {
+            D { year, month: birthday.month, day: birthday.day }
+        }
+        if days_from_civil(cand) >= days_from_civil(from) { return cand }
+        year += 1
+    }
+}
+
+pub fn days_to_birthday(birthday: D, from: D) -> i64 { diff_days(next_birthday(birthday, from), from) }

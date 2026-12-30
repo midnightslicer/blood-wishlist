@@ -1,0 +1,70 @@
+namespace blood_wishlist
+
+// HTML views: shared lists and CSV import.
+
+pub fn shared_list_view(person: User, wishes: Vec<Wish>) -> str {
+    let items = ""
+    for w in wishes {
+        items.push("<li class=\"wish-card\"><div class=\"wish-main\"><h3 class=\"wish-name\">${esc(w.name)}</h3>${wish_meta(w)}</div></li>")
+    }
+    let body = if wishes.is_empty() {
+        "<div class=\"empty-state\"><span class=\"banner-icon\">${icon("gift")}</span><h2>Nothing here yet</h2><p>${esc(person.display_name)} hasn't added any wishes.</p></div>"
+    } else {
+        "<ul class=\"wish-list\">${items}</ul>"
+    }
+    "<div class=\"profile-header\">
+    ${avatar_text_only(person, "person-avatar profile-avatar")}
+    <div class=\"profile-heading\">
+      <h1>${possessive(person.display_name.clone())} wishlist</h1>
+      <div class=\"meta-line\"><span>${pluralize(wishes.len().to_i64(), "wish", "wishes")}</span></div>
+    </div>
+  </div>
+  ${body}"
+}
+
+fn avatar_text_only(user: User, css_class: str) -> str {
+    "<span class=\"${css_class}\" aria-hidden=\"true\" style=\"--user-color: ${esc(user.color)}; --user-fg: ${contrast_color(user.color.clone())}\">${initials(user.display_name.clone())}</span>"
+}
+
+pub fn import_view(errors: Vec<str>, csrf: str) -> str {
+    let err_html = ""
+    if !errors.is_empty() {
+        let items = ""
+        let limit = if errors.len() > 20 { 20 } else { errors.len() }
+        for i in 0..limit { items.push("<li>${esc(errors[i])}</li>") }
+        if errors.len() > 20 { items.push("<li>…and ${pluralize((errors.len() - 20).to_i64(), "more row", "more rows")}.</li>") }
+        err_html.push("<div class=\"flash-alert import-errors\" role=\"alert\"><div><p>Nothing was added. Fix these and try again:</p><ul>${items}</ul></div></div>")
+    }
+    "<div class=\"page-header\">
+    <div>
+      <h1>Import wishes</h1>
+      <p>Got your list in a spreadsheet already? Save it as a CSV file and add it all at once.</p>
+    </div>
+  </div>
+  <div class=\"form-card\">
+    ${form_open_enctype("/wishes/import", csrf)}
+    ${err_html}
+    <div class=\"form-field\">
+      <label for=\"file\">CSV file</label>
+      <input type=\"file\" name=\"file\" id=\"file\" accept=\".csv,text/csv\" required>
+      <small>In Excel, Numbers or Google Sheets: File &gt; Save As (or Download) &gt; CSV.</small>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("plus", "Add them to my list")}</button>
+      <a href=\"/wishes\" class=\"btn btn-quiet\">Never mind</a>
+    </div>
+    </form>
+  </div>
+  <h2>How to lay it out</h2>
+  <p>One wish per row, with a header row on top. <strong>Name</strong> and <strong>Price</strong> are needed; <strong>Link</strong> and <strong>Quantity</strong> are up to you (blank means one). Other columns are ignored.</p>
+  <div class=\"table-wrap\">
+    <table>
+      <thead><tr><th>Name</th><th>Price</th><th>Link</th><th>Quantity</th></tr></thead>
+      <tbody>
+        <tr><td>Fuzzy slippers, size 9</td><td>25</td><td>amazon.com/slippers</td><td></td></tr>
+        <tr><td>Kite</td><td>$39.99</td><td></td><td>2</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p><small>If any row has a problem, nothing is added, and you'll see which rows to fix. Up to 500 wishes at a time.</small></p>"
+}

@@ -1,0 +1,45 @@
+namespace blood_wishlist
+
+// Store: profile photos, stored in the database.
+
+pub struct Photo {
+    pub id: i64,
+    pub user_id: i64,
+    pub version: str,
+    pub content_type: str,
+    pub data: Vec<u8>,
+    pub created_at: i64,
+}
+
+pub fn photo_for_user(mut db: bsqlite.Database, user_id: i64) -> Option<Photo> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT id, user_id, version, content_type, data, created_at FROM photos WHERE user_id = ?1 ORDER BY id DESC LIMIT 1", [p_int(user_id)])? } catch { _ => return .None }
+    if rows.is_empty() { return .None }
+    let r = rows[0]
+    let raw = v_blob(r, 4) ?? return .None
+    let data = Vec.with_capacity(raw.len())
+    for b in raw { data.push(b) }
+    .Some(Photo { id: v_int(r, 0), user_id: v_int(r, 1), version: v_text(r, 2), content_type: v_text(r, 3), data, created_at: v_int(r, 5) })
+}
+
+pub fn photo_version_for(mut db: bsqlite.Database, user_id: i64) -> Option<str> needs { std.sys.Fs } {
+    match photo_for_user(mut db, user_id) { .Some(p) => .Some(p.version), .None => .None }
+}
+
+pub fn save_photo(mut db: bsqlite.Database, user_id: i64, content_type: str, data: Vec<u8>, now: i64) -> Option<str> needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "DELETE FROM photos WHERE user_id = ?1", [p_int(user_id)]) ?? return .None
+    let _ = exec_p(mut db, "INSERT INTO photos (user_id, version, content_type, data, created_at) VALUES (?1, '', ?2, ?3, ?4)",
+        [p_int(user_id), p_text(content_type), p_blob(data.view_of()), p_int(now)]) ?? return .None
+    let id = last_id(db)
+    let version = "${id}-${now}"
+    let _ = exec_p(mut db, "UPDATE photos SET version = ?1 WHERE id = ?2", [p_text(version), p_int(id)]) ?? return .None
+    .Some(version)
+}
+
+pub fn delete_photo(mut db: bsqlite.Database, user_id: i64) needs { std.sys.Fs } {
+    try { let _ = exec_p(mut db, "DELETE FROM photos WHERE user_id = ?1", [p_int(user_id)])? } catch { _ => () }
+}
+
+pub fn photo_count(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT COUNT(*) FROM photos")? } catch { _ => return 0 }
+    if rows.is_empty() { 0 } else { v_int(rows[0], 0) }
+}

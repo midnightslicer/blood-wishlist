@@ -1,0 +1,155 @@
+namespace blood_wishlist
+
+// WebAuthn: ceremonies - challenges, option responses, and
+// credential verification.
+
+fn rp_id_of(req: http.Request) -> str {
+    match req.header("host") {
+        .Some(h) => {
+            let host = h.split(":")[0].clone()
+            if host.is_empty() { "localhost" } else { host }
+        }
+        .None => "localhost",
+    }
+}
+
+fn origin_of(req: http.Request) -> str {
+    match req.header("host") {
+        .Some(h) if !h.is_empty() => "http://${h}",
+        _ => "http://localhost",
+    }
+}
+
+fn json_escape(s: str) -> str {
+    let out = ""
+    for b in str_bytes(s) {
+        match b {
+            34 => { out.push_char(char_of_byte(92)); out.push_char(char_of_byte(34)) }
+            92 => { out.push_char(char_of_byte(92)); out.push_char(char_of_byte(92)) }
+            10 => { out.push_char(char_of_byte(92)); out.push_char(char_of_byte(110)) }
+            13 => { out.push_char(char_of_byte(92)); out.push_char(char_of_byte(114)) }
+            9 => { out.push_char(char_of_byte(92)); out.push_char(char_of_byte(116)) }
+            _ => { out.push_char(char_of_byte(b)) }
+        }
+    }
+    out
+}
+
+fn ceremony_store(mut ctx: Ctx, kind: str, challenge: str, user_id: Option<i64>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    session_set(mut ctx.db, ctx.token, "pk_${kind}_challenge", .Some(challenge.clone()), ctx.now)
+    session_set(mut ctx.db, ctx.token, "pk_${kind}_user", match user_id { .Some(id) => .Some("${id}"), .None => .None }, ctx.now)
+    session_set(mut ctx.db, ctx.token, "pk_${kind}_at", .Some("${ctx.now}"), ctx.now)
+}
+
+fn ceremony_take(mut ctx: Ctx, kind: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let challenge = session_get(mut ctx.db, ctx.token, "pk_${kind}_challenge") ?? return .None
+    let at = parse_i64_safe(session_get(mut ctx.db, ctx.token, "pk_${kind}_at") ?? "") ?? 0
+    if ctx.now - at > 300 { return .None }
+    session_set(mut ctx.db, ctx.token, "pk_${kind}_challenge", .None, ctx.now)
+    session_set(mut ctx.db, ctx.token, "pk_${kind}_at", .None, ctx.now)
+    .Some(challenge)
+}
+
+pub fn passkey_auth_options(mut ctx: Ctx, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let challenge = random_token(32) ?? "challenge"
+    ceremony_store(mut ctx, "login", challenge, .None)
+    json_resp(200u16, "{\"challenge\": \"${challenge}\", \"rpId\": \"${json_escape(rp_id_of(req))}\", \"timeout\": 300000, \"userVerification\": \"required\", \"allowCredentials\": []}")
+}
+
+pub fn passkey_register_options(mut ctx: Ctx, req: http.Request, user: User, exclude: Vec<Passkey>) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let challenge = random_token(32) ?? "challenge"
+    ceremony_store(mut ctx, "registration", challenge, .Some(user.id))
+    let handle = match user.webauthn_id { .Some(h) => h, .None => b64url_encode(str_bytes("${user.id}")) }
+    let excl = ""
+    for pk in exclude {
+        if !excl.is_empty() { excl.push(",") }
+        excl.push("{\"type\": \"public-key\", \"id\": \"${json_escape(pk.external_id)}\"}")
+    }
+    json_resp(200u16, "{\"challenge\": \"${challenge}\", \"rp\": {\"id\": \"${json_escape(rp_id_of(req))}\", \"name\": \"${json_escape(app_name(mut ctx.db, ctx.secret))}\"}, \"user\": {\"id\": \"${json_escape(handle)}\", \"name\": \"${json_escape(user.email)}\", \"displayName\": \"${json_escape(user.display_name)}\"}, \"pubKeyCredParams\": [{\"type\": \"public-key\", \"alg\": -7}, {\"type\": \"public-key\", \"alg\": -8}, {\"type\": \"public-key\", \"alg\": -257}], \"timeout\": 300000, \"attestation\": \"none\", \"authenticatorSelection\": {\"residentKey\": \"required\", \"requireResidentKey\": true, \"userVerification\": \"required\"}, \"excludeCredentials\": [${excl}]}")
+}
+
+fn json_nested_string(json: str, outer: str, key: str) -> Option<str> {
+    let idx = json.find("\"${outer}\"") ?? return .None
+    json_get_string(json[idx..json.len()].clone(), key)
+}
+
+fn verify_client_data(client_data: Vec<u8>, expected_type: str, challenge: str, req: http.Request) -> bool {
+    let text = try { std.bytes.to_str(vec_to_slice(client_data))? } catch { _ => return false }
+    if json_get_string(text, "type") != .Some(expected_type.clone()) { return false }
+    if json_get_string(text, "challenge") != .Some(challenge.clone()) { return false }
+    if json_get_string(text, "origin") != .Some(origin_of(req)) { return false }
+    if json_get_bool(text, "crossOrigin") == .Some(true) { return false }
+    true
+}
+
+fn verify_authenticator_data(data: Vec<u8>, req: http.Request) -> Option<i64> {
+    if data.len() < 37 { return .None }
+    let hash = Vec.with_capacity(32)
+    for i in 0..32 { hash.push(data[i]) }
+    let want: [u8; 32] = std.crypto.sha256(str_bytes(rp_id_of(req)))
+    for i in 0..32 { if hash[i] != want[i] { return .None } }
+    let flags = data[32]
+    if flags & 1 == 0 { return .None }
+    if flags & 4 == 0 { return .None }
+    let count: i64 = data[33].to_i64() * 16777216 + data[34].to_i64() * 65536 + data[35].to_i64() * 256 + data[36].to_i64()
+    .Some(count)
+}
+
+pub struct VerifiedRegistration {
+    pub cred_id: str,
+    pub public_key: Vec<u8>,
+    pub algorithm: i64,
+    pub sign_count: i64,
+    pub transports: Option<str>,
+    pub backed_up: bool,
+}
+
+// Verifies a WebAuthn registration credential against a ceremony challenge
+// and returns the COSE public key bytes to store. Attestation is "none".
+pub fn verify_registration_credential(challenge: str, text: str, req: http.Request) -> Option<VerifiedRegistration> needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let cred_id = json_get_string(text, "id") ?? return .None
+    let raw_id = decode_b64url_field(text, "", "rawId") ?? return .None
+    let client_data = decode_b64url_field(text, "response", "clientDataJSON") ?? return .None
+    let attestation = decode_b64url_field(text, "response", "attestationObject") ?? return .None
+    if !verify_client_data(client_data, "webauthn.create", challenge, req) { return .None }
+    let att = parse_cbor(vec_to_slice(attestation)) ?? return .None
+    let auth_data = match cbor_map_get_text(att, "authData") {
+        .Some(v) => match cbor_bytes(v) { .Some(b) => b, .None => return .None },
+        .None => return .None,
+    }
+    let sign_count = verify_authenticator_data(auth_data, req) ?? return .None
+    if auth_data.len() < 55 || (auth_data[32] & 64) == 0 { return .None }
+    let id_len = auth_data[53].to_i64() * 256 + auth_data[54].to_i64()
+    if auth_data.len() < 55 + id_len.to_u64() { return .None }
+    let cred_bytes = Vec.with_capacity(id_len.to_u64())
+    for i in 0..id_len.to_u64() { cred_bytes.push(auth_data[55 + i]) }
+    if cred_bytes.len() != raw_id.len() { return .None }
+    let cose_slice = Vec.new<u8>()
+    for i in (55 + id_len.to_u64())..auth_data.len() { cose_slice.push(auth_data[i]) }
+    let cose = parse_cbor(cose_slice.view_of()) ?? return .None
+    let (_key, alg) = cose_public_key(cose) ?? return .None
+    let transports: Option<str> = match json_get_string(text, "transports") { .Some(t) => .Some(t), .None => .None }
+    .Some(VerifiedRegistration { cred_id, public_key: cose_slice, algorithm: alg, sign_count, transports, backed_up: (auth_data[32] & 16) != 0 })
+}
+
+fn decode_b64url_field(json: str, outer: str, key: str) -> Option<Vec<u8>> {
+    let raw = if outer.is_empty() { json_get_string(json, key) } else { json_nested_string(json, outer, key) } ?? return .None
+    b64url_decode(raw)
+}
+
+fn vec_concat(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let out = Vec.with_capacity(a.len() + b.len())
+    for x in a { out.push(x) }
+    for x in b { out.push(x) }
+    out
+}
+
+pub fn cbor_map_get_text(val: CborVal, key: str) -> Option<CborVal> {
+    match val {
+        .Map(entries) => {
+            for (k, v) in entries { if k is CborKey.Text(t) && t == key { return .Some(v.clone()) } }
+            .None
+        }
+        _ => .None,
+    }
+}

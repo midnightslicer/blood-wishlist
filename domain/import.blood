@@ -1,0 +1,136 @@
+namespace blood_wishlist
+
+// Domain: CSV import of wishes (ports WishImport).
+
+pub fn parse_csv(text: str) -> Vec<Vec<str>> {
+    let bytes: [u8] = text
+    let rows = Vec.new<Vec<str>>()
+    let row = Vec.new<str>()
+    let field = ""
+    let in_quotes = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_quotes {
+            if b == 34 {
+                if i + 1 < bytes.len() && bytes[i + 1] == 34 { field.push_char(char_of_byte(34)); i += 2; continue }
+                in_quotes = false; i += 1; continue
+            }
+            field.push_byte(b); i += 1; continue
+        }
+        if b == 34 && field.is_empty() { in_quotes = true; i += 1; continue }
+        if b == 44 { row.push(field.clone()); field = ""; i += 1; continue }
+        if b == 13 {
+            if i + 1 < bytes.len() && bytes[i + 1] == 10 { i += 1 }
+            row.push(field.clone()); field = ""; rows.push(row.clone()); row = Vec.new<str>(); i += 1; continue
+        }
+        if b == 10 { row.push(field.clone()); field = ""; rows.push(row.clone()); row = Vec.new<str>(); i += 1; continue }
+        field.push_byte(b); i += 1
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field.clone()); rows.push(row.clone())
+    }
+    rows
+}
+
+fn csv_key(cell: str) -> str {
+    let lower = to_lower_ascii(cell.trim())
+    let out = ""
+    let prev_underscore = true
+    for c in lower.chars() {
+        let is_alnum = std.text.is_alphanumeric(c)
+        if is_alnum { out.push_char(c); prev_underscore = false }
+        else if !prev_underscore { out.push_char(char_of_byte(95)); prev_underscore = true }
+    }
+    if out.ends_with("_") && out.len() > 1 { out[0..out.len() - 1].clone() } else { out.clone() }
+}
+
+fn csv_field_for(key: str) -> Option<str> {
+    match key {
+        "name" | "item" | "wish" | "gift" | "title" | "what" | "product" | "thing" | "description" => .Some("name"),
+        "price" | "cost" | "amount" | "about" | "how_much" | "price_usd" => .Some("price"),
+        "link" | "url" | "web" | "website" | "where" => .Some("link"),
+        "quantity" | "qty" | "how_many" | "count" => .Some("quantity"),
+        _ => .None,
+    }
+}
+
+pub struct ImportResult {
+    pub ok: bool,
+    pub errors: Vec<str>,
+    pub count: i64,
+}
+
+pub fn import_csv(mut db: bsqlite.Database, user: User, data: [u8], now: i64) -> ImportResult needs { std.sys.Fs } {
+    let text = try { std.bytes.to_str(data)? } catch { _ => return ImportResult { ok: false, errors: vec_str(["That doesn't look like a CSV file."]), count: 0 } }
+    if text.starts_with("\u{FEFF}") { text = text[1..].clone() }
+    if data.len() > 1_048_576 { return ImportResult { ok: false, errors: vec_str(["That file is too big. Keep it under 1 MB."]), count: 0 } }
+    let table_all = parse_csv(text)
+    let mut_table = Vec.new<Vec<str>>()
+    for idx in 0..table_all.len() {
+        let row = table_all[idx].clone()
+        let blank = true
+        for cell in row { if !cell.trim().is_empty() { blank = false } }
+        if !blank { mut_table.push(row) }
+    }
+    let table = mut_table
+    if table.is_empty() { return ImportResult { ok: false, errors: vec_str(["That file is empty."]), count: 0 } }
+    let first = table[0].clone()
+    let col_map = Vec.new<(str, u64)>()
+    let has_header = false
+    for at in 0..first.len() {
+        let cell = first[at].clone()
+        if csv_field_for(csv_key(cell)) is .Some(f) {
+            has_header = true
+            let dup = false
+            for (existing, _) in col_map { if existing == f { dup = true } }
+            if !dup { col_map.push((f, at)) }
+        }
+    }
+    let first_row: u64 = 0
+    if has_header {
+        let has_name = false
+        let has_price = false
+        for (f, _) in col_map { if f == "name" { has_name = true }; if f == "price" { has_price = true } }
+        if !has_name || !has_price {
+            return ImportResult { ok: false, errors: vec_str(["The header row needs a name column (like \"Name\" or \"Item\") and a price column."]), count: 0 }
+        }
+        first_row = 1
+    } else {
+        col_map.push(("name", 0)); col_map.push(("price", 1)); col_map.push(("link", 2)); col_map.push(("quantity", 3))
+    }
+    let inputs = Vec.new<WishInput>()
+    let errors = Vec.new<str>()
+    let row_count: i64 = 0
+    for idx in first_row..table.len() {
+        row_count += 1
+        let row = table[idx]
+        let name = ""; let price = ""; let link = ""; let qty: Option<str> = .None
+        for (f, at) in col_map {
+            let v = if at < row.len() { row[at].clone() } else { "" }
+            match f { "name" => name = v, "price" => price = v, "link" => link = v, "quantity" => qty = .Some(v), _ => () }
+        }
+        let input = validate_wish(name, price, link, qty)
+        if !input.errors.is_empty() {
+            let parts = ""
+            let first_err = true
+            for e in input.errors {
+                if !first_err { parts.push(", ") }
+                first_err = false
+                parts.push(e)
+            }
+            errors.push("Row ${idx + 1}: ${parts}.")
+        }
+        inputs.push(input)
+    }
+    if row_count == 0 { return ImportResult { ok: false, errors: vec_str(["That file has a header row but no wishes under it."]), count: 0 } }
+    if row_count > 500 { return ImportResult { ok: false, errors: vec_str(["That's more than 500 wishes. Split it into smaller files."]), count: 0 } }
+    if !errors.is_empty() { return ImportResult { ok: false, errors, count: 0 } }
+    let inserted: i64 = 0
+    for input in inputs {
+        if create_wish(mut db, user, input, now).is_some() { inserted += 1 }
+    }
+    ImportResult { ok: inserted == inputs.len().to_i64(), errors, count: inserted }
+}
+
+fn vec_str(items: Vec<str>) -> Vec<str> { items.clone() }

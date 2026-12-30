@@ -1,0 +1,58 @@
+namespace blood_wishlist
+
+// Auth data: password resets, remember-me cookies, and
+// email-change tokens (HMAC-signed).
+
+pub fn issue_password_reset(mut db: bsqlite.Database, user: User, now: i64) -> Option<str> needs { std.sys.Fs, std.sys.Random } {
+    let raw = random_token(32) ?? return .None
+    let _ = exec_p(mut db, "UPDATE users SET reset_password_token_digest = ?1, reset_password_sent_at = ?2, updated_at = ?3 WHERE id = ?4", [p_text(hash_token(raw)), p_int(now), p_int(now), p_int(user.id)]) ?? return .None
+    .Some(raw)
+}
+
+pub fn find_user_by_reset_token(mut db: bsqlite.Database, raw: str, now: i64) -> Option<User> needs { std.sys.Fs } {
+    if raw.is_empty() { return .None }
+    let rows = try { query_rows(mut db, "SELECT ${USER_COLS} FROM users WHERE reset_password_token_digest = ?1 AND reset_password_sent_at IS NOT NULL AND reset_password_sent_at > ?2 - 21600", [p_text(hash_token(raw)), p_int(now)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(user_from_row(rows[0])) }
+}
+
+pub fn issue_remember(mut db: bsqlite.Database, user: User, now: i64) -> Option<str> needs { std.sys.Fs, std.sys.Random } {
+    let raw = random_token(32) ?? return .None
+    let _ = exec_p(mut db, "UPDATE users SET remember_token_digest = ?1, remember_created_at = ?2, updated_at = ?3 WHERE id = ?4", [p_text(hash_token(raw)), p_int(now), p_int(now), p_int(user.id)]) ?? return .None
+    .Some(raw)
+}
+
+pub fn find_user_by_remember(mut db: bsqlite.Database, raw: str, now: i64) -> Option<User> needs { std.sys.Fs } {
+    if raw.is_empty() { return .None }
+    let rows = try { query_rows(mut db, "SELECT ${USER_COLS} FROM users WHERE remember_token_digest = ?1 AND remember_created_at IS NOT NULL AND remember_created_at > ?2 - 2592000", [p_text(hash_token(raw)), p_int(now)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(user_from_row(rows[0])) }
+}
+
+pub fn clear_remember(mut db: bsqlite.Database, user_id: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "UPDATE users SET remember_token_digest = NULL, remember_created_at = NULL WHERE id = ?1", [p_int(user_id)])
+}
+
+pub fn email_change_token(secret: str, user: User, new_email: str, now: i64) -> str {
+    let payload = "${user.id}|${new_email}|${user.email}|${session_digest(secret, user)}|${now + 86400}"
+    "${b64url_encode(str_bytes(payload))}.${hmac_hex(secret, "email-change:${payload}")}"
+}
+
+pub fn verify_email_change_token(mut db: bsqlite.Database, secret: str, token: str, now: i64) -> Option<(User, str)> needs { std.sys.Fs } {
+    let parts = token.split(".")
+    if parts.len() != 2 { return .None }
+    let payload_bytes = b64url_decode(parts[0]) ?? return .None
+    let payload = try { std.bytes.to_str(payload_bytes)? } catch { _ => return .None }
+    if hmac_hex(secret, "email-change:${payload}") != parts[1] { return .None }
+    let fields = payload.split("|")
+    if fields.len() != 5 { return .None }
+    let expires = parse_i64_safe(fields[4]) ?? return .None
+    if expires <= now { return .None }
+    let user = find_user(mut db, parse_i64_safe(fields[0]) ?? return .None) ?? return .None
+    if fields[2] != user.email || fields[3] != session_digest(secret, user) { return .None }
+    .Some((user, fields[1].clone()))
+}
+
+pub fn change_user_email(mut db: bsqlite.Database, user: User, new_email: str, now: i64) -> bool needs { std.sys.Fs } {
+    let _ = exec_p(mut db, "UPDATE users SET email = ?1, updated_at = ?2 WHERE id = ?3", [p_text(new_email), p_int(now), p_int(user.id)]) ?? return false
+    delete_sign_in_links_for_user(mut db, user.id)
+    true
+}

@@ -1,0 +1,40 @@
+namespace blood_wishlist
+
+// Handlers: CSV import and share links.
+
+fn handle_import_new(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let _ = user
+    html_page(mut ctx, "Import wishes", import_view(Vec.new<str>(), ctx.csrf), false)
+}
+
+fn handle_import_create(mut ctx: Ctx, parts: Vec<Part>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    for part in parts {
+        if part.name == "file" && part.filename is .Some(_) {
+            let result = import_csv(mut ctx.db, user, part.data.view_of(), ctx.now)
+            if result.ok {
+                flash_notice(mut ctx, "Added ${pluralize(result.count, "wish", "wishes")} to your list.")
+                return redirect("/wishes")
+            }
+            return html_page_status(mut ctx, 422u16, "Import wishes", import_view(result.errors, ctx.csrf))
+        }
+    }
+    html_page_status(mut ctx, 422u16, "Import wishes", import_view(vec_str(["Choose a CSV file to import."]), ctx.csrf))
+}
+
+fn handle_share_create(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    let was = user.share_token.is_some()
+    let raw = random_token(16) ?? "share"
+    exec_ignore(mut ctx.db, "UPDATE users SET share_token = ?1 WHERE id = ?2", [p_text(raw), p_int(user.id)])
+    flash_notice(mut ctx, if was { "Made a new link. The old one doesn't work any more." } else { "Anyone with the link can see your list now." })
+    redirect("/wishes")
+}
+
+fn handle_share_destroy(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    exec_ignore(mut ctx.db, "UPDATE users SET share_token = NULL WHERE id = ?1", [p_int(user.id)])
+    flash_notice(mut ctx, "Your list isn't shared any more. The link doesn't work now.")
+    redirect("/wishes")
+}

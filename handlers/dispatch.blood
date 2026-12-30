@@ -1,0 +1,188 @@
+namespace blood_wishlist
+
+// HTTP layer: the daily-jobs tick and request dispatch.
+//
+// Every handler opens nothing itself: the caller passes a Ctx
+// whose DB is closed after dispatch. Forms post with `_method`
+// overrides and a hidden `authenticity_token`.
+
+fn run_daily_jobs() needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let db = try { open_db(db_path())? } catch { _ => return }
+    let secret = secret_key_base("storage/secret_key_base")
+    let now = unix_now()
+    let today = civil_from_days(now / 86400)
+    if last_jobs_day(mut db) == .Some(today) { close_db(move db); return }
+    give_due_gifts(mut db, today, now)
+    for due in nudge_due(mut db, today) {
+        if mail_nudge(mut db, secret, due.user.clone(), due.occasion, due.date) {
+            mark_nudged(mut db, due.user, due.occasion, today)
+        }
+    }
+    set_last_jobs_day(mut db, today)
+    close_db(move db)
+}
+
+fn dispatch(mut ctx: Ctx, mut req: http.Request, pairs: Vec<(str, str)>, parts: Vec<Part>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let method = req.method()
+    let is_get = method == http.Method.Get || method == http.Method.Head
+    if !setup_gate_ok(mut ctx) && req.route_id() != 1u32 && req.route_id() != 2u32 {
+        return redirect("/setup")
+    }
+    if !is_get && !csrf_ok(mut ctx, req, pairs) {
+        return http.Response.status(403u16)
+    }
+        match req.route_id() {
+        0u32 => http.Response.text(200u16, "ok"),
+        1u32 => serve_asset(mut ctx, (req.param(0u64) ?? "")),
+        2u32 => serve_file("assets/images/christmas/${(req.param(0u64) ?? "")}", "image/svg+xml", "public, max-age=3600"),
+        3u32 => serve_public("icon.png"),
+        4u32 => serve_public("icon.svg"),
+        5u32 => serve_public("apple-touch-icon.png"),
+        6u32 => serve_public("robots.txt"),
+        10u32 => handle_setup_show(mut ctx, pairs),
+        11u32 => handle_setup_create(mut ctx, mut req, pairs),
+        12u32 => handle_setup_unlock(mut ctx, pairs),
+        13u32 => {
+            let challenge = random_token(32) ?? "challenge"
+            ceremony_store(mut ctx, "registration", challenge, .None)
+            json_resp(200u16, "{\"challenge\": \"${challenge}\", \"rp\": {\"id\": \"${json_escape(rp_id_of(req))}\", \"name\": \"${json_escape(app_name(mut ctx.db, ctx.secret))}\"}, \"user\": {\"id\": \"${b64url_encode(str_bytes("setup"))}\", \"name\": \"${json_escape(form_get_or(pairs, "user[email]", ""))}\", \"displayName\": \"${json_escape(form_get_or(pairs, "user[display_name]", ""))}\"}, \"pubKeyCredParams\": [{\"type\": \"public-key\", \"alg\": -7}, {\"type\": \"public-key\", \"alg\": -8}, {\"type\": \"public-key\", \"alg\": -257}], \"timeout\": 300000, \"attestation\": \"none\", \"authenticatorSelection\": {\"residentKey\": \"required\", \"requireResidentKey\": true, \"userVerification\": \"required\"}, \"excludeCredentials\": []}")
+        }
+        14u32 => handle_setup_restore(mut ctx, parts),
+        20u32 => handle_invitation_show(mut ctx, (req.param(0u64) ?? "")),
+        21u32 => handle_invitation_join(mut ctx, (req.param(0u64) ?? ""), mut req, pairs),
+        22u32 => redirect("/invitations/${(req.param(0u64) ?? "")}"),
+        23u32 => {
+            let challenge = random_token(32) ?? "challenge"
+            ceremony_store(mut ctx, "registration", challenge, .None)
+            json_resp(200u16, "{\"challenge\": \"${challenge}\", \"rp\": {\"id\": \"${json_escape(rp_id_of(req))}\", \"name\": \"${json_escape(app_name(mut ctx.db, ctx.secret))}\"}, \"user\": {\"id\": \"${b64url_encode(str_bytes("invitation"))}\", \"name\": \"${json_escape(form_get_or(pairs, "user[email]", ""))}\", \"displayName\": \"${json_escape(form_get_or(pairs, "user[display_name]", ""))}\"}, \"pubKeyCredParams\": [{\"type\": \"public-key\", \"alg\": -7}, {\"type\": \"public-key\", \"alg\": -8}, {\"type\": \"public-key\", \"alg\": -257}], \"timeout\": 300000, \"attestation\": \"none\", \"authenticatorSelection\": {\"residentKey\": \"required\", \"requireResidentKey\": true, \"userVerification\": \"required\"}, \"excludeCredentials\": []}")
+        }
+        30u32 => handle_shared_list(mut ctx, (req.param(0u64) ?? "")),
+        40u32 => handle_home(mut ctx),
+        41u32 => handle_dismiss_getting_started(mut ctx),
+        50u32 => handle_import_new(mut ctx),
+        51u32 => handle_import_create(mut ctx, parts),
+        52u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "delete" { handle_share_destroy(mut ctx) } else { handle_share_create(mut ctx) }
+        },
+        53u32 => handle_share_destroy(mut ctx),
+        54u32 => handle_wishes_index(mut ctx),
+        55u32 => handle_wish_create(mut ctx, pairs),
+        56u32 | 57u32 => handle_wish_reorder(mut ctx, pairs),
+        58u32 => handle_wish_edit(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        59u32 | 60u32 => handle_wish_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs),
+        61u32 => handle_wish_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        62u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "patch" || m == "put" { handle_purchase_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs) }
+            else if m == "delete" { handle_purchase_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs) }
+            else { handle_purchase_create(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs) }
+        },
+        63u32 | 64u32 => handle_purchase_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs),
+        65u32 => handle_purchase_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs),
+        66u32 => handle_purchase_give(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        67u32 => handle_received_create(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs),
+        68u32 => handle_received_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        70u32 => handle_person(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        71u32 => handle_shopping(mut ctx),
+        72u32 => handle_photo(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, (req.param(1u64) ?? "")),
+        73u32 => handle_wreath(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, (req.param(1u64) ?? "")),
+        80u32 => handle_space_invitation_new(mut ctx),
+        81u32 => handle_space_invitation_create(mut ctx, pairs),
+        82u32 => handle_space_invitation_show(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        83u32 => handle_space_invitation_resend(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        84u32 => handle_space_invitation_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        90u32 => handle_account(mut ctx),
+        91u32 | 92u32 => handle_profile_update(mut ctx, pairs, parts),
+        93u32 => handle_changelog_seen(mut ctx),
+        94u32 | 95u32 => handle_account_email(mut ctx, pairs),
+        96u32 | 97u32 => handle_account_password(mut ctx, pairs),
+        98u32 => handle_account_two_factor_new(mut ctx),
+        99u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "delete" { handle_account_two_factor_destroy(mut ctx, pairs) } else { handle_account_two_factor_create(mut ctx, pairs) }
+        },
+        100u32 => handle_account_two_factor_destroy(mut ctx, pairs),
+        101u32 => handle_passkey_options_account(mut ctx, mut req),
+        102u32 => handle_passkey_register(mut ctx, mut req),
+        103u32 | 104u32 => handle_passkey_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs),
+        105u32 => handle_passkey_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        106u32 => handle_recovery_codes_show(mut ctx),
+        107u32 => handle_recovery_codes_create(mut ctx, pairs),
+        110u32 => handle_sign_in_options(mut ctx),
+        111u32 => handle_password_sign_in_form(mut ctx),
+        112u32 => handle_password_sign_in(mut ctx, pairs),
+        113u32 | 114u32 => handle_sign_out(mut ctx),
+        120u32 => handle_password_new(mut ctx),
+        121u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "patch" || m == "put" { handle_password_update(mut ctx, pairs) } else { handle_password_create(mut ctx, pairs) }
+        },
+        122u32 => handle_password_edit(mut ctx, pairs),
+        123u32 | 124u32 => handle_password_update(mut ctx, pairs),
+        130u32 => handle_two_factor_show(mut ctx),
+        131u32 => handle_two_factor_create(mut ctx, pairs),
+        140u32 => passkey_auth_options(mut ctx, req),
+        141u32 => handle_passkey_login(mut ctx, mut req),
+        150u32 => handle_email_sign_in_new(mut ctx),
+        151u32 => handle_email_sign_in_show(mut ctx),
+        152u32 => handle_email_sign_in_create(mut ctx, pairs),
+        153u32 => handle_email_sign_in_code(mut ctx, pairs),
+        160u32 => handle_sign_in_link_show(mut ctx, pairs),
+        161u32 => handle_sign_in_link_create(mut ctx, pairs),
+        170u32 => handle_email_change_show(mut ctx, pairs),
+        171u32 => handle_email_change_show(mut ctx, pairs),
+        180u32 => handle_admin_root(mut ctx),
+        181u32 => handle_admin_spaces_index(mut ctx),
+        182u32 => handle_admin_space_create(mut ctx, pairs),
+        183u32 => handle_admin_space_edit(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        184u32 | 185u32 => handle_admin_space_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs),
+        186u32 => handle_admin_space_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        190u32 => handle_admin_invitations_index(mut ctx),
+        191u32 => handle_admin_invitation_new(mut ctx, pairs),
+        192u32 => handle_admin_invitation_create(mut ctx, pairs),
+        193u32 => handle_admin_invitation_show(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        194u32 => handle_admin_invitation_resend(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        195u32 => handle_admin_invitation_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        200u32 => handle_admin_users_index(mut ctx),
+        201u32 | 202u32 => handle_admin_user_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs),
+        203u32 => handle_admin_user_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        204u32 => handle_admin_user_reset_security(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        205u32 => handle_admin_user_password_link(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        210u32 => handle_admin_settings_show(mut ctx),
+        211u32 | 212u32 => handle_admin_settings_update(mut ctx, pairs),
+        213u32 => handle_admin_settings_test_email(mut ctx),
+        220u32 => handle_admin_backup_show(mut ctx),
+        221u32 => handle_admin_backup_create(mut ctx),
+        222u32 => handle_admin_backup_restore(mut ctx, parts),
+        301u32 => handle_wish_reorder(mut ctx, pairs),
+        302u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "delete" { handle_wish_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0) }
+            else { handle_wish_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs) }
+        },
+        306u32 => handle_received_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        307u32 => handle_space_invitation_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        308u32 => handle_profile_update(mut ctx, pairs, parts),
+        309u32 => handle_account_email(mut ctx, pairs),
+        310u32 => handle_account_password(mut ctx, pairs),
+        312u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "delete" { handle_passkey_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0) }
+            else { handle_passkey_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs) }
+        },
+        314u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "delete" { handle_admin_space_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0) }
+            else { handle_admin_space_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs) }
+        },
+        316u32 => handle_admin_invitation_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0),
+        317u32 => {
+            let m = match form_get(pairs, "_method") { .Some(v) => to_lower_ascii(v.clone()), .None => "post" }
+            if m == "delete" { handle_admin_user_destroy(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0) }
+            else { handle_admin_user_update(mut ctx, parse_i64_safe((req.param(0u64) ?? "")) ?? 0, pairs) }
+        },
+        319u32 => handle_admin_settings_update(mut ctx, pairs),
+        _ => not_found_page(mut ctx),
+    }
+}

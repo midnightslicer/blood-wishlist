@@ -1,0 +1,165 @@
+namespace blood_wishlist
+
+// HTML views: sign-in, password reset, email sign-in,
+// and first-account setup.
+
+pub fn sign_in_options_view(email_enabled: bool, csrf: str) -> str {
+    let email_link = if email_enabled {
+        "<a class=\"btn btn-block\" href=\"/users/email_sign_in/new\">${icon_labeled("mail", "Email me a sign-in link")}</a>"
+    } else { "" }
+    "<h1>Sign in</h1>
+<div class=\"form-card sign-in-options\" data-controller=\"passkey-login\" data-passkey-login-options-url-value=\"/users/passkey/options\" data-passkey-login-create-url-value=\"/users/passkey\">
+  <button type=\"button\" class=\"btn btn-primary btn-block\" data-passkey-login-target=\"button\" data-action=\"passkey-login#signIn\" hidden>${icon_labeled("key", "Sign in with a passkey")}</button>
+  <p class=\"flash-alert\" data-passkey-login-target=\"error\" role=\"alert\" hidden></p>
+  ${email_link}
+  <a class=\"btn btn-block\" href=\"/users/sign_in/password\">${icon_labeled("lock", "Sign in with a password")}</a>
+  <p class=\"devise-links\"><small>New here? Accounts are by invitation; ask your family's organizer for a link.</small></p>
+</div>"
+}
+
+pub fn password_sign_in_view(email: str, errors: Vec<str>, csrf: str) -> str {
+    "<h1 id=\"sign-in-heading\">Sign in with your password</h1>
+<div class=\"form-card\" data-controller=\"passkey-login\" data-passkey-login-autofill-value=\"true\" data-passkey-login-options-url-value=\"/users/passkey/options\" data-passkey-login-create-url-value=\"/users/passkey\">
+  <p class=\"flash-alert\" data-passkey-login-target=\"error\" role=\"alert\" hidden></p>
+  ${form_errors(errors)}
+  ${form_open("/users/sign_in", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"user_email\">Email</label>
+      <input type=\"email\" name=\"user[email]\" id=\"user_email\" autofocus autocomplete=\"username webauthn\" spellcheck=\"false\" required aria-describedby=\"sign-in-heading\" value=\"${esc(email)}\">
+    </div>
+    <div class=\"form-field\">
+      <label for=\"user_password\">Password</label>
+      <input type=\"password\" name=\"user[password]\" id=\"user_password\" autocomplete=\"current-password\" required>
+    </div>
+    <div class=\"form-field\">
+      <input type=\"checkbox\" name=\"user[remember_me]\" id=\"user_remember_me\" value=\"1\" checked>
+      <label for=\"user_remember_me\">Keep me signed in on this device</label>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("log_in", "Sign in")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/password/new\">Forgot your password?</a></p>
+</div>"
+}
+
+pub fn password_new_view(email_enabled: bool, csrf: str) -> str {
+    let intro = if email_enabled {
+        "<p class=\"page-intro\">We'll email you a link to set a new one.</p>"
+    } else {
+        "<p class=\"page-intro\">Email isn't set up here yet, so ask your admin for a password reset link (Admin, People).</p>"
+    }
+    "<h1>Forgot your password?</h1>
+${intro}
+<div class=\"form-card\">
+  ${form_open("/users/password", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"user_email\">Email</label>
+      <input type=\"email\" name=\"user[email]\" id=\"user_email\" autofocus autocomplete=\"email\" spellcheck=\"false\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("send", "Send reset instructions")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/sign_in/password\">Back to sign in</a></p>
+</div>"
+}
+
+pub fn password_edit_view(csrf: str) -> str {
+    "<h1>Choose a new password</h1>
+<div class=\"form-card\">
+  ${form_open("/users/password", "put", csrf)}
+    <div class=\"form-field\">
+      <label for=\"user_password\">New password</label>
+      <input type=\"password\" name=\"user[password]\" id=\"user_password\" autofocus autocomplete=\"new-password\" required minlength=\"8\" maxlength=\"128\">
+    </div>
+    <div class=\"form-field\">
+      <label for=\"user_password_confirmation\">Confirm new password</label>
+      <input type=\"password\" name=\"user[password_confirmation]\" id=\"user_password_confirmation\" autocomplete=\"new-password\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Set new password")}</button>
+    </div>
+  </form>
+</div>"
+}
+
+pub fn two_factor_view(email: str, csrf: str) -> str {
+    "<h1>Two-step verification</h1>
+<div class=\"form-card\">
+  ${form_open("/users/two_factor", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"code\">Code from your authenticator app</label>
+      <input type=\"text\" name=\"code\" id=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" required autofocus placeholder=\"123456\">
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Verify")}</button>
+    </div>
+  </form>
+</div>"
+}
+
+pub fn email_sign_in_new_view(csrf: str) -> str {
+    "<h1>Sign in with email</h1>
+<p class=\"page-intro\">Enter your email and we'll send you a link that signs you in. No password needed.</p>
+<div class=\"form-card\">
+  ${form_open("/users/email_sign_in", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"email\">Email</label>
+      <input type=\"email\" name=\"email\" id=\"email\" autofocus autocomplete=\"email\" spellcheck=\"false\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("send", "Email me a sign-in link")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/sign_in\">Other ways to sign in</a></p>
+</div>"
+}
+
+pub fn email_sign_in_show_view(email: str, csrf: str) -> str {
+    "<h1>Check your email</h1>
+<div class=\"form-card\">
+  <p>If <strong>${esc(email)}</strong> has an account here, we've just emailed it a sign-in link. Open the email and tap the <strong>Sign in</strong> button.</p>
+  <p>Reading your email on a different phone or computer? Type the 6-digit code from the email here instead.</p>
+  ${form_open("/users/email_sign_in/code", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"code\">Code from the email</label>
+      <input type=\"text\" name=\"code\" id=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" required autofocus placeholder=\"123456\">
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("log_in", "Sign in")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><a href=\"/users/email_sign_in/new\">Send another email</a></p>
+</div>"
+}
+
+pub fn sign_in_link_view(email: str, csrf: str) -> str {
+    "<h1>Sign in</h1>
+<div class=\"form-card\">
+  <p>You're signing in as <strong>${esc(email)}</strong>.</p>
+  ${form_open("/users/sign_in_link", "post", csrf)}
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("log_in", "Sign in")}</button>
+    </div>
+  </form>
+  <p class=\"devise-links\"><small>Not you? Close this page; nothing happens unless you tap Sign in.</small></p>
+</div>"
+}
+
+pub fn setup_unlock_view(csrf: str, errors: Vec<str>) -> str {
+    "<h1>Set up</h1>
+<p class=\"page-intro\">To prove this is your server, enter the setup code it printed when it started.</p>
+<div class=\"form-card\">
+  ${form_errors(errors)}
+  ${form_open("/setup/unlock", "post", csrf)}
+    <div class=\"form-field\">
+      <label for=\"setup_code\">Setup code</label>
+      <input type=\"text\" name=\"setup_code\" id=\"setup_code\" autofocus autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" placeholder=\"xxxx-xxxx-xxxx-xxxx\" required>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("check", "Continue")}</button>
+    </div>
+  </form>
+</div>"
+}

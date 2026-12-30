@@ -1,0 +1,88 @@
+namespace blood_wishlist
+
+// Auth data: invitations.
+//
+// Invite-only accounts; tokens are stored as SHA-256 digests.
+
+pub struct Invitation {
+    pub id: i64,
+    pub space_id: i64,
+    pub invited_by_id: Option<i64>,
+    pub email: Option<str>,
+    pub note: Option<str>,
+    pub organizer: bool,
+    pub expires_at: i64,
+    pub accepted_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn invitation_from_row(row: [bsqlite.OwnedVal]) -> Invitation {
+    Invitation {
+        id: v_int(row, 0), space_id: v_int(row, 1), invited_by_id: v_opt_int(row, 2),
+        email: v_opt_text(row, 3), note: v_opt_text(row, 4), organizer: v_bool(row, 5),
+        expires_at: v_int(row, 6), accepted_at: v_opt_int(row, 7),
+        created_at: v_int(row, 8), updated_at: v_int(row, 9),
+    }
+}
+
+const INV_COLS: str = "id, space_id, invited_by_id, email, note, organizer, expires_at, accepted_at, created_at, updated_at"
+
+pub fn invitation_pending(inv: Invitation, now: i64) -> bool { inv.accepted_at.is_none() && inv.expires_at > now }
+
+pub fn invitation_status(inv: Invitation, now: i64) -> str {
+    if inv.accepted_at.is_some() { "accepted" } else if inv.expires_at <= now { "expired" } else { "pending" }
+}
+
+pub fn create_invitation(mut db: bsqlite.Database, space_id: i64, invited_by: Option<i64>, email: Option<str>, note: Option<str>, organizer: bool, now: i64) -> Option<(Invitation, str)> needs { std.sys.Fs, std.sys.Random } {
+    let raw = random_token(32) ?? return .None
+    let _ = exec_p(mut db, "INSERT INTO invitations (space_id, invited_by_id, email, note, token_digest, organizer, expires_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        [p_int(space_id), p_opt_int(invited_by), p_opt_text(email), p_opt_text(note), p_text(hash_token(raw)), p_bool(organizer), p_int(now + 604800), p_int(now)]) ?? return .None
+    match find_invitation(mut db, last_id(db)) { .Some(inv) => .Some((inv, raw)), .None => .None }
+}
+
+pub fn find_invitation(mut db: bsqlite.Database, id: i64) -> Option<Invitation> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${INV_COLS} FROM invitations WHERE id = ?1", [p_int(id)])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(invitation_from_row(rows[0])) }
+}
+
+pub fn find_invitation_by_raw(mut db: bsqlite.Database, raw: str) -> Option<Invitation> needs { std.sys.Fs } {
+    if raw.is_empty() { return .None }
+    let rows = try { query_rows(mut db, "SELECT ${INV_COLS} FROM invitations WHERE token_digest = ?1", [p_text(hash_token(raw))])? } catch { _ => return .None }
+    if rows.is_empty() { .None } else { .Some(invitation_from_row(rows[0])) }
+}
+
+pub fn space_invitations(mut db: bsqlite.Database, space_id: i64) -> Vec<Invitation> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT ${INV_COLS} FROM invitations WHERE space_id = ?1 ORDER BY created_at DESC, id DESC", [p_int(space_id)])? } catch { _ => return Vec.new<Invitation>() }
+    let out = Vec.new<Invitation>()
+    for row in rows { out.push(invitation_from_row(row)) }
+    out
+}
+
+pub fn all_invitations(mut db: bsqlite.Database) -> Vec<Invitation> needs { std.sys.Fs } {
+    let rows = try { query_rows0(mut db, "SELECT ${INV_COLS} FROM invitations ORDER BY created_at DESC, id DESC")? } catch { _ => return Vec.new<Invitation>() }
+    let out = Vec.new<Invitation>()
+    for row in rows { out.push(invitation_from_row(row)) }
+    out
+}
+
+pub fn accept_invitation(mut db: bsqlite.Database, inv: Invitation, now: i64) -> bool needs { std.sys.Fs } {
+    if inv.accepted_at.is_some() || inv.expires_at <= now { return false }
+    let _ = exec_p(mut db, "UPDATE invitations SET accepted_at = ?1, updated_at = ?2 WHERE id = ?3 AND accepted_at IS NULL AND expires_at > ?1", [p_int(now), p_int(now), p_int(inv.id)]) ?? return false
+    true
+}
+
+pub fn rotate_invitation_token(mut db: bsqlite.Database, inv: Invitation, now: i64) -> Option<str> needs { std.sys.Fs, std.sys.Random } {
+    let raw = random_token(32) ?? return .None
+    let _ = exec_p(mut db, "UPDATE invitations SET token_digest = ?1, accepted_at = NULL, expires_at = ?2, updated_at = ?3 WHERE id = ?4", [p_text(hash_token(raw)), p_int(now + 604800), p_int(now), p_int(inv.id)]) ?? return .None
+    .Some(raw)
+}
+
+pub fn delete_invitation(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } {
+    exec_ignore(mut db, "DELETE FROM invitations WHERE id = ?1", [p_int(id)])
+}
+
+pub fn valid_email(s: str) -> bool {
+    let parts = s.split("@")
+    parts.len() == 2 && !parts[0].is_empty() && parts[1].contains(".") && !parts[1].starts_with(".") && !s.contains(" ")
+}

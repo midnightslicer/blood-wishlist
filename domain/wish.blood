@@ -1,10 +1,10 @@
 namespace blood_wishlist
 
-// Domain logic: wishes, purchases, gifts, tracking, CSV import, list
-// counts, and the daily jobs. Ports Wish, Purchase, Gift, WishStatus,
-// Tracking, WishImport, GiveDueGiftsJob and NudgeWishlistsJob.
-
-// ---------- wishes ----------
+// Domain: wishes (ports Wish and WishStatus' wish side).
+//
+// The one rule lives here too: a wish's owner never learns who bought
+// it. `wish_purchases_exist` is the only purchase fact a wish page may
+// use, and only as a yes/no.
 
 pub struct Wish {
     pub id: i64,

@@ -1,0 +1,88 @@
+namespace blood_wishlist
+
+// Handlers: inviting people into the current user's space.
+
+fn handle_space_invitation_new(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    let pending = Vec.new<Invitation>()
+    for inv in space_invitations(mut ctx.db, user.space_id) { if invitation_pending(inv, ctx.now) { pending.push(inv.clone()) } }
+    html_page(mut ctx, "Invite someone", space_invitation_new_view(mut ctx.db, ctx.secret, user, ctx.csrf, pending, Vec.new<str>()), false)
+}
+
+fn handle_space_invitation_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    if !rate_ok(mut ctx.db, "space-invite:${user.id}", "space-invitation", 20, 3600, ctx.now) {
+        flash_alert(mut ctx, "That's a lot of invitations at once. Wait a while and try again.")
+        return redirect("/space/invitations/new")
+    }
+    let email_raw = squish(form_get_or(pairs, "invitation[email]", ""))
+    let email: Option<str> = if email_raw.is_empty() { .None } else { .Some(to_lower_ascii(email_raw)) }
+    if email is .Some(e) {
+        if !valid_email(e) {
+            let pending = Vec.new<Invitation>()
+            for inv in space_invitations(mut ctx.db, user.space_id) { if invitation_pending(inv, ctx.now) { pending.push(inv.clone()) } }
+            return html_page_status(mut ctx, 422u16, "Invite someone", space_invitation_new_view(mut ctx.db, ctx.secret, user, ctx.csrf, pending, vec_str(["Email doesn't look right."])))
+        }
+        if find_user_by_email(mut ctx.db, e).is_some() {
+            let pending = Vec.new<Invitation>()
+            for inv in space_invitations(mut ctx.db, user.space_id) { if invitation_pending(inv, ctx.now) { pending.push(inv.clone()) } }
+            return html_page_status(mut ctx, 422u16, "Invite someone", space_invitation_new_view(mut ctx.db, ctx.secret, user, ctx.csrf, pending, vec_str(["That email already has an account here."])))
+        }
+    }
+    let note_raw = squish(form_get_or(pairs, "invitation[note]", ""))
+    let organizer = form_get(pairs, "invitation[organizer]") is .Some("1")
+    match create_invitation(mut ctx.db, user.space_id, .Some(user.id), email, if note_raw.is_empty() { .None } else { .Some(note_raw) }, organizer, ctx.now) {
+        .Some((inv, raw)) => {
+            if email is .Some(e) {
+                mail_invitation(mut ctx.db, ctx.secret, find_space(mut ctx.db, user.space_id) ?? Space { id: user.space_id, name: "", created_at: 0, updated_at: 0, members_count: 0 }, user.display_name.clone(), email, raw)
+            }
+            session_set(mut ctx.db, ctx.token, "invite_link_${inv.id}", .Some("${app_base_url(mut ctx.db, ctx.secret)}/invitations/${raw}"), ctx.now)
+            redirect("/space/invitations/${inv.id}")
+        }
+        .None => { flash_alert(mut ctx, "Couldn't make that invitation. Try again."); redirect("/space/invitations/new") }
+    }
+}
+
+fn handle_space_invitation_show(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) if inv.space_id == user.space_id => {
+            let url = session_get(mut ctx.db, ctx.token, "invite_link_${id}") ?? ""
+            html_page(mut ctx, "Invitation", invitation_link_view(inv, url, ctx.csrf), false)
+        }
+        _ => not_found_page(mut ctx),
+    }
+}
+
+fn handle_space_invitation_resend(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) if inv.space_id == user.space_id && invitation_pending(inv, ctx.now) => {
+            match rotate_invitation_token(mut ctx.db, inv, ctx.now) {
+                .Some(raw) => {
+                    session_set(mut ctx.db, ctx.token, "invite_link_${id}", .Some("${app_base_url(mut ctx.db, ctx.secret)}/invitations/${raw}"), ctx.now)
+                    redirect("/space/invitations/${id}")
+                }
+                .None => redirect("/space/invitations/new"),
+            }
+        }
+        _ => { flash_alert(mut ctx, "That invitation can no longer be used."); redirect("/space/invitations/new") }
+    }
+}
+
+fn handle_space_invitation_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let user = match need_user(mut ctx) { .Some(u) => u, .None => return redirect("/users/sign_in") }
+    if !user_can_invite(user) { return not_found_page(mut ctx) }
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) if inv.space_id == user.space_id => {
+            delete_invitation(mut ctx.db, id)
+            flash_notice(mut ctx, "Invitation cancelled. That link won't work now.")
+            redirect("/space/invitations/new")
+        }
+        _ => not_found_page(mut ctx),
+    }
+}

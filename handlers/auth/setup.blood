@@ -1,0 +1,76 @@
+namespace blood_wishlist
+
+// Handlers: first-account setup (setup code and restore).
+
+fn handle_setup_show(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if !setup_pending(mut ctx.db) { return redirect("/") }
+    if setup_code_required() && session_get(mut ctx.db, ctx.token, "setup_unlocked") != .Some("1") {
+        if form_get(pairs, "code") is .Some(code) && setup_code_valid(ctx.secret, code) {
+            session_set(mut ctx.db, ctx.token, "setup_unlocked", .Some("1"), ctx.now)
+            return redirect("/setup")
+        }
+        return html_page(mut ctx, "Set up", setup_unlock_view(ctx.csrf, Vec.new<str>()), false)
+    }
+    html_page(mut ctx, "Set up", signup_form_view(mut ctx.db, ctx.secret, "/setup", ctx.csrf, Vec.new<str>(), "", 0, .None, "The first account runs the server and organizes the family.", "Set up", "Welcome. Make the first account and a space for your people.", "Create the first account", "Create account with a passkey", "/setup/passkey_options", "", suggested_color(mut ctx.db, .None)), false)
+}
+
+fn handle_setup_unlock(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let code = form_get_or(pairs, "setup_code", form_get_or(pairs, "code", ""))
+    if setup_code_valid(ctx.secret, code) {
+        session_set(mut ctx.db, ctx.token, "setup_unlocked", .Some("1"), ctx.now)
+        redirect("/setup")
+    } else {
+        html_page_status(mut ctx, 422u16, "Set up", setup_unlock_view(ctx.csrf, vec_str(["That setup code isn't right. Check the one printed when the server started."])))
+    }
+}
+
+fn handle_setup_create(mut ctx: Ctx, mut req: http.Request, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    if !setup_pending(mut ctx.db) { return redirect("/") }
+    if setup_code_required() && session_get(mut ctx.db, ctx.token, "setup_unlocked") != .Some("1") {
+        return html_page_status(mut ctx, 422u16, "Set up", setup_unlock_view(ctx.csrf, vec_str(["Enter the setup code first."])))
+    }
+    let (errors, name, email, password, mode) = signup_validate(mut ctx.db, ctx.secret, pairs, .None)
+    let space_name = squish(form_get_or(pairs, "space_name", ""))
+    if space_name.is_empty() { errors.push("Space name can't be blank") }
+    let reg: Option<VerifiedRegistration> = .None
+    if errors.is_empty() {
+        match signup_passkey(mut ctx, mut req, pairs) {
+            .Some(.Some(r)) => reg = .Some(r),
+            .Some(.None) => errors.push("The passkey couldn't be set up. Try again, or choose a password instead."),
+            .None => (),
+        }
+    }
+    if !errors.is_empty() {
+        return html_page_status(mut ctx, 422u16, "Set up", signup_form_view(mut ctx.db, ctx.secret, "/setup", ctx.csrf, errors, space_name, 0, .None, "The first account runs the server and organizes the family.", "Set up", "Welcome. Make the first account and a space for your people.", "Create the first account", "Create account with a passkey", "/setup/passkey_options", "", suggested_color(mut ctx.db, .None)))
+    }
+    let pw: Option<str> = if mode == "email" && email_enabled(mut ctx.db, ctx.secret) { .None } else if reg.is_some() { .None } else { .Some(password.clone()) }
+    match create_space(mut ctx.db, space_name, ctx.now) {
+        .Some(sid) => match create_account_user(mut ctx, sid, name, email, pw, true, true, signup_color(mut ctx.db, pairs, .None)) {
+            .Some(u) => {
+                if reg is .Some(r) { attach_signup_passkey(mut ctx, u.clone(), r, req.header("user-agent") ?? "") }
+                session_set(mut ctx.db, ctx.token, "setup_unlocked", .None, ctx.now)
+                flash_notice(mut ctx, "Welcome! You're all set.")
+                sign_in_user_to(mut ctx, u, false, "/")
+            }
+            .None => { flash_alert(mut ctx, "That email already has an account here."); redirect("/setup") }
+        },
+        .None => { flash_alert(mut ctx, "Couldn't create the space. Try again."); redirect("/setup") }
+    }
+}
+
+fn handle_setup_restore(mut ctx: Ctx, parts: Vec<Part>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    for part in parts {
+        if (part.name == "backup" || part.name == "file") && part.filename is .Some(_) {
+            let result = backup_restore(mut ctx.db, ctx.secret, part.data.view_of(), false, db_path())
+            session_set(mut ctx.db, ctx.token, "setup_unlocked", .None, ctx.now)
+            if result.ok {
+                flash_notice(mut ctx, result.message)
+                return redirect("/users/sign_in")
+            }
+            flash_alert(mut ctx, result.message)
+            return redirect("/setup")
+        }
+    }
+    flash_alert(mut ctx, "Choose a backup zip to restore.")
+    redirect("/setup")
+}

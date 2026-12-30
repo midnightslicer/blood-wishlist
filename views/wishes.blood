@@ -1,0 +1,193 @@
+namespace blood_wishlist
+
+// HTML views: My list (wishes) and the gifts archive.
+
+pub fn wish_form(action: str, csrf: str, errors: Vec<str>, name: str, price: str, quantity: str, link: str, submit: str, cancel: Option<str>, autofocus: bool) -> str {
+    let cancel_html = match cancel { .Some(c) => "<a href=\"${esc(c)}\" class=\"btn btn-quiet\">Never mind</a>", .None => "" }
+    let af = if autofocus { " autofocus" } else { "" }
+    let submit_icon = if submit == "Save" { "save" } else { "plus" }
+    "${form_open(action, "post", csrf)}${form_errors(errors)}
+    <div class=\"form-field\">
+      <label for=\"wish_name\">What is it?</label>
+      <input type=\"text\" name=\"wish[name]\" id=\"wish_name\" required maxlength=\"200\" placeholder=\"e.g. Fuzzy slippers, size 9\" value=\"${esc(name)}\"${af}>
+    </div>
+    <div class=\"form-row\">
+      <div class=\"form-field\">
+        <label for=\"wish_price\">About how much?</label>
+        <div class=\"money-field\"><span aria-hidden=\"true\">$</span>
+        <input type=\"text\" name=\"wish[price]\" id=\"wish_price\" required inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"25.00\" value=\"${esc(price)}\"></div>
+      </div>
+      <div class=\"form-field form-field-narrow\">
+        <label for=\"wish_quantity\">How many?</label>
+        <input type=\"number\" name=\"wish[quantity]\" id=\"wish_quantity\" min=\"1\" max=\"99\" step=\"1\" placeholder=\"1\" value=\"${esc(quantity)}\">
+      </div>
+    </div>
+    <div class=\"form-field\">
+      <label for=\"wish_link\">Link (optional)</label>
+      <input type=\"text\" name=\"wish[link]\" id=\"wish_link\" maxlength=\"2000\" placeholder=\"e.g. amazon.com/…\" autocomplete=\"off\" inputmode=\"url\" autocapitalize=\"off\" spellcheck=\"false\" value=\"${esc(link)}\">
+      <small>Where to find it, so nobody gets the wrong one.</small>
+    </div>
+    <div class=\"form-actions\">
+      <button type=\"submit\" class=\"btn btn-primary\">${icon_labeled(submit_icon, submit)}</button>
+      ${cancel_html}
+    </div>
+  </form>"
+}
+
+pub fn wishes_index_view(mut db: bsqlite.Database, secret: str, user: User, csrf: str, wishes: Vec<Wish>, received: Vec<Gift>, members: Vec<User>, form_name: str, form_price: str, form_quantity: str, form_link: str, form_errors: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let christmas = christmas_mode(mut db, secret)
+    let space_name = match find_space(mut db, user.space_id) { .Some(s) => s.name.clone(), .None => "" }
+    let share = if user.share_token is .Some(tok) {
+        "<section class=\"form-card share-list\" aria-labelledby=\"share-list-title\">
+      <h2 id=\"share-list-title\">${icon("link")} Share your list</h2>
+      <p>Anyone with this link can see your list, without signing in. They can't see what's been bought, or anything else here.</p>
+      <div class=\"copy-field\" data-controller=\"clipboard\">
+        <input type=\"text\" value=\"/list/${esc(tok)}\" readonly aria-label=\"Link to your list\" data-clipboard-target=\"source\">
+        <button type=\"button\" class=\"btn\" data-clipboard-target=\"button\" data-action=\"clipboard#copy\">Copy</button>
+      </div>
+      <div class=\"form-actions\">
+        ${form_open("/wishes/share", "post", csrf)}<button type=\"submit\" class=\"btn btn-quiet\">Make a new link</button></form>
+        ${form_open("/wishes/share", "delete", csrf)}<button type=\"submit\" class=\"btn btn-quiet\">Stop sharing</button></form>
+      </div>
+    </section>"
+    } else {
+        "<section class=\"form-card share-list\" aria-labelledby=\"share-list-title\">
+      <h2 id=\"share-list-title\">${icon("link")} Share your list</h2>
+      <p>Get a link that shows your list to anyone outside ${esc(space_name)}, like friends or coworkers. It's view only and never shows what's been bought.</p>
+      <div class=\"form-actions\">
+        ${form_open("/wishes/share", "post", csrf)}<button type=\"submit\" class=\"btn\">${icon_labeled("link", "Make a share link")}</button></form>
+      </div>
+    </section>"
+    }
+    let list_html = ""
+    if !wishes.is_empty() {
+        let sortable = wishes.len() > 1
+        let sort_hint = if sortable { "<p class=\"sort-hint\">${icon("grip")}<span>Pick a wish up and drag it to put your favourites first. Everyone sees your list in this order.</span></p>" } else { "" }
+        let items = ""
+        for w in wishes {
+            let handle = if sortable { "<button type=\"button\" class=\"sort-handle\" data-action=\"keydown->sortable#nudge\" aria-label=\"Move ${esc(w.name)} (use the arrow keys)\" title=\"Drag to reorder\">${icon("grip")}</button>" } else { "" }
+            let got = got_popover(w, members, csrf)
+            items.push("<li class=\"wish-card ${if sortable { "is-sortable" } else { "" }}\" id=\"wish_${w.id}\" data-sortable-target=\"item\" data-id=\"${w.id}\" ${if sortable { "data-action=\"pointerdown->sortable#press\"" } else { "" }}>
+              ${handle}
+              <div class=\"wish-main\">
+                <h3 class=\"wish-name\">${esc(w.name)}</h3>
+                ${wish_meta(w)}
+              </div>
+              <div class=\"wish-actions\">
+                ${got}
+                <a class=\"btn btn-quiet btn-icon\" href=\"/wishes/${w.id}/edit\" title=\"Change it\" aria-label=\"Change ${esc(w.name)}\">${icon("pencil")}</a>
+                ${form_open("/wishes/${w.id}", "delete", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-icon btn-icon-danger\" title=\"Take it off my list\" aria-label=\"Take ${esc(w.name)} off my list\" data-turbo-confirm=\"Take ${esc(w.name)} off your list?\">${icon("trash")}</button></form>
+              </div>
+            </li>")
+        }
+        list_html.push("${sort_hint}
+      <ul class=\"wish-list is-own\" data-controller=\"sortable\" data-sortable-url-value=\"/wishes/order\" data-sortable-status-value=\"sort-status\">${items}</ul>
+      <p id=\"sort-status\" class=\"visually-hidden\" role=\"status\"></p>")
+    } else {
+        list_html.push("<div class=\"empty-state\">
+        <span class=\"banner-icon\">${icon("gift")}</span>
+        <h2>Your list is empty</h2>
+        <p>Add the things you'd love to get. A name and a rough price are all it takes; a link helps.</p>
+      </div>")
+    }
+    let archive = if !received.is_empty() { gifts_archive(mut db, received, "Gifts you've got", false, "What you've been given, and who from. Only you can see this.", csrf) } else { "" }
+    "<div class=\"page-header\">
+    <div>
+      <h1>My list</h1>
+      <p>${pluralize(wishes.len().to_i64(), "wish", "wishes")}, all in one place. Everyone in ${esc(space_name)} can see it.</p>
+    </div>
+    <div class=\"header-actions\">
+      <a class=\"btn\" href=\"/wishes/import\">${icon_labeled("upload", "Import")}</a>
+    </div>
+  </div>
+  <p class=\"secret-note\">${icon("eye_off")}
+    <span>Your list never shows what's been bought, so your gifts stay a surprise. Got something already? Tap <strong>Got it</strong> so nobody buys it twice.</span>
+  </p>
+  <div class=\"wish-layout\">
+    <div class=\"wish-side\">
+      <section class=\"form-card add-wish\" aria-labelledby=\"add-wish-title\">
+        <h2 id=\"add-wish-title\">${icon("plus")} Add a wish</h2>
+        ${wish_form("/wishes", csrf, form_errors, form_name, form_price, form_quantity, form_link, "Add to my list", .None, wishes.is_empty())}
+      </section>
+      ${share}
+    </div>
+    <section aria-label=\"Your wishes\">
+      ${list_html}
+      ${archive}
+    </section>
+  </div>"
+}
+
+pub fn got_popover(w: Wish, members: Vec<User>, csrf: str) -> str {
+    let id = "got_wish_${w.id}"
+    let qty_field = if w.quantity > 1 {
+        "<div class=\"form-row buy-quantity\">
+          <label for=\"${id}_quantity\">How many?</label>
+          <select name=\"quantity\" id=\"${id}_quantity\" class=\"qty-select\">${qty_options(w.quantity)}</select>
+        </div>"
+    } else { "" }
+    "<button type=\"button\" class=\"btn btn-quiet btn-small got-button\" popovertarget=\"${id}\" aria-label=\"I got ${esc(w.name)}\" title=\"I got this\">${icon_labeled("gift", "Got it")}</button>
+  <div class=\"buy-popover\" id=\"${id}\" popover role=\"dialog\" aria-labelledby=\"${id}_title\" data-controller=\"buyer-choice\" data-action=\"turbo:submit-end->buyer-choice#closeOnSuccess\">
+    <h3 id=\"${id}_title\">${icon("gift")}You got ${esc(w.name)}?</h3>
+    ${form_open("/wishes/${w.id}/received", "post", csrf)}
+      <div class=\"form-field buyer-field\">
+        <label for=\"${id}_giver\">Who gave it to you? (optional)</label>
+        <select name=\"giver\" id=\"${id}_giver\" data-buyer-choice-target=\"choice\" data-action=\"buyer-choice#toggleName\">${people_options("Leave it blank", "", members)}</select>
+      </div>
+      <div class=\"form-field buyer-field\" data-buyer-choice-target=\"nameField\" hidden>
+        <label for=\"${id}_giver_name\">Their name</label>
+        <input type=\"text\" name=\"giver_name\" id=\"${id}_giver_name\" placeholder=\"Type a name\" maxlength=\"60\" autocomplete=\"off\" data-buyer-choice-target=\"name\">
+      </div>
+      ${qty_field}
+      <p class=\"buy-popover-hint\">It comes off your list and goes in your archive, which only you can see.</p>
+      <div class=\"form-actions\">
+        <button type=\"button\" class=\"btn btn-quiet btn-small\" popovertarget=\"${id}\" popovertargetaction=\"hide\">Never mind</button>
+        <button type=\"submit\" class=\"btn btn-primary btn-small\">${icon_labeled("check", "I got it")}</button>
+      </div>
+    </form>
+  </div>"
+}
+
+pub fn qty_options(max: i64) -> str {
+    let out = ""
+    let n: i64 = 1
+    while n <= max { out.push("<option value=\"${n}\">${n}</option>"); n += 1 }
+    out
+}
+
+pub fn gifts_archive(mut db: bsqlite.Database, gifts: Vec<Gift>, title: str, for_buyer: bool, hint: str, csrf: str) -> str needs { std.sys.Fs } {
+    let items = ""
+    for g in gifts {
+        let chips = if for_buyer {
+            let paid = match g.paid_cents { .Some(p) => "<span class=\"status-chip status-planned\">${icon("dollar")}You paid ${money(p)}${if g.quantity > 1 { " each" } else { "" }}</span>", .None => "" }
+            "<span class=\"status-chip status-completed\">${icon("party")}Given to ${esc(gift_user_name(mut db, g))}</span>${paid}"
+        } else {
+            let giver = match g.giver_id {
+                .Some(id) => match find_user(mut db, id) { .Some(u) => u.display_name.clone(), .None => match g.giver_name { .Some(n) => n.clone(), .None => "" } },
+                .None => match g.giver_name { .Some(n) => n.clone(), .None => "" },
+            }
+            if giver.is_empty() { "" } else { "<span class=\"status-chip status-completed\">${icon("gift")}From ${esc(giver)}</span>" }
+        }
+        let put_back = if g.received && !for_buyer {
+            "${form_open("/received_gifts/${g.id}", "delete", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\" aria-label=\"Put ${esc(g.name)} back on my list\">${icon_labeled("undo", "Put it back")}</button></form>"
+        } else { "" }
+        let meta = "<div class=\"wish-meta\"><span class=\"wish-price\">${money(g.price_cents)}</span>${if g.quantity > 1 { "<span class=\"wish-qty\">× ${g.quantity}</span>" } else { "" }}${match g.link { .Some(l) => "<a class=\"wish-link\" href=\"${esc(l)}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">${icon("link")}<span>${esc(link_host_of(l.clone()))}</span></a>", .None => "" }}</div>"
+        items.push("<li class=\"wish-card is-bought\" id=\"gift_${g.id}\">
+          <div class=\"wish-main\">
+            <h3 class=\"wish-name\">${esc(g.name)}</h3>
+            ${meta}
+            <div class=\"wish-status\">${chips}<span class=\"status-chip status-planned\"><time datetime=\"${fmt_date(g.given_on)}\">${fmt_date_long(g.given_on)}</time></span></div>
+          </div>
+          ${if put_back.is_empty() { "" } else { "<div class=\"wish-actions\">${put_back}</div>" }}
+        </li>")
+    }
+    "<details class=\"gift-archive\" id=\"gift-archive\">
+    <summary>${icon("archive")}${esc(title)} (${gifts.len()})${icon("chevron_down")}</summary>
+    <p>${esc(hint)}</p>
+    <ul class=\"wish-list is-own\">${items}</ul>
+  </details>"
+}
+
+fn gift_user_name(mut db: bsqlite.Database, g: Gift) -> str needs { std.sys.Fs } {
+    match find_user(mut db, g.user_id) { .Some(u) => u.display_name.clone(), .None => "" }
+}

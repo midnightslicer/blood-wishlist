@@ -1,0 +1,329 @@
+namespace blood_wishlist
+
+// HTML views: other people's lists and shopping.
+
+pub fn person_wish_card(mut db: bsqlite.Database, viewer: User, st: WishStatus, members: Vec<User>, csrf: str, track: Option<Purchase>, scope: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let w = st.wish.clone()
+    let mine = status_mine(st)
+    let marked = Vec.new<Purchase>()
+    for p in st.purchases {
+        if p.recorded_by_id == .Some(viewer.id) && p.user_id != .Some(viewer.id) { marked.push(p.clone()) }
+    }
+    let givers = Vec.new<User>()
+    for m in members {
+        if m.id != viewer.id && m.id != w.user_id { givers.push(m.clone()) }
+    }
+    let ids = if scope.is_empty() { "wish_${w.id}" } else { "${scope}_wish_${w.id}" }
+    let classes = "${if status_all_bought(st) && mine.is_none() { " is-bought" } else { "" }}${if mine.is_some() { " is-mine" } else { "" }}${if !wish_listed(w) { " is-removed" } else { "" }}"
+    let status_html = ""
+    if mine is .Some(m) {
+        let progress_text = if m.progress == 0 || track.is_some() { "" } else { ": ${progress_name(m.progress)}" }
+        status_html.push("<span class=\"status-chip status-completed\">${icon("check")}${if m.quantity > 1 { "You're getting ${m.quantity}" } else { "You're getting this" }}${progress_text}</span>")
+    }
+    for p in st.purchases {
+        if mine is .Some(m) && p.id == m.id { continue }
+        let name = purchase_buyer_display_name(mut db, p)
+        status_html.push("<span class=\"status-chip status-planned\">${icon("gift")}Bought by ${esc(if p.quantity > 1 { "${name} (${p.quantity})" } else { name })}</span>")
+    }
+    if !marked.is_empty() {
+        let names = ""
+        for idx in 0..marked.len() {
+            if idx > 0 { names.push(", ") }
+            names.push(purchase_buyer_display_name(mut db, marked[idx].clone()))
+        }
+        status_html.push("<span class=\"status-chip status-planned\">${icon("pencil")}You marked it for ${esc(names)}</span>")
+    }
+    if w.quantity > 1 && status_bought(st) > 0 && wish_listed(w) {
+        status_html.push("<span class=\"status-chip ${if status_all_bought(st) { "status-completed" } else { "status-in_progress" }}\">${if status_all_bought(st) { "All ${w.quantity} bought" } else { "${status_remaining(st)} of ${w.quantity} still to get" }}</span>")
+    }
+    if !wish_listed(w) {
+        let owner_name = match find_user(mut db, w.user_id) { .Some(u) => u.display_name.clone(), .None => "" }
+        status_html.push("<span class=\"status-chip status-undone\">${icon("alert_circle")}Taken off ${possessive(owner_name)} list</span>")
+    } else if mine is .Some(m) && purchase_wish_changed_since(m, w) {
+        let popover_id = "changes_${ids}"
+        status_html.push("<button type=\"button\" class=\"status-chip status-in_progress changed-chip\" popovertarget=\"${popover_id}\" aria-label=\"Changed since you bought it: see what changed\">${icon("pencil")}Changed since you bought it${icon("chevron_down")}</button>${changes_popover(mut db, m, w, popover_id)}")
+    }
+    let track_html = match track { .Some(t) => track_block(mut db, t, w, csrf, ids), .None => "" }
+    let actions = ""
+    if wish_listed(w) && status_remaining(st) > 0 {
+        let buy_id = "buy_${ids}"
+        let qty_field = if status_remaining(st) > 1 {
+            "<div class=\"form-row buy-quantity\"><label for=\"${buy_id}_quantity\">How many?</label><select name=\"quantity\" id=\"${buy_id}_quantity\" class=\"qty-select\">${qty_options(status_remaining(st))}</select></div>"
+        } else { "" }
+        actions.push("<button type=\"button\" class=\"btn ${if mine.is_some() { "" } else { "btn-primary" }} btn-small\" popovertarget=\"${buy_id}\">${icon_labeled("gift", "Bought")}</button>
+      <div class=\"buy-popover\" id=\"${buy_id}\" popover role=\"dialog\" aria-labelledby=\"${buy_id}_title\" data-controller=\"buyer-choice\" data-action=\"turbo:submit-end->buyer-choice#closeOnSuccess\">
+        <h3 id=\"${buy_id}_title\">${icon("gift")}Who bought ${esc(w.name)}?</h3>
+        ${form_open("/wishes/${w.id}/purchase", "post", csrf)}
+          <div class=\"form-field buyer-field\">
+            <label for=\"${buy_id}_buyer\">Who?</label>
+            <select name=\"buyer\" id=\"${buy_id}_buyer\" data-buyer-choice-target=\"choice\" data-action=\"buyer-choice#toggleName\">${people_options("Me", "me", givers)}</select>
+          </div>
+          <div class=\"form-field buyer-field\" data-buyer-choice-target=\"nameField\" hidden>
+            <label for=\"${buy_id}_buyer_name\">Their name</label>
+            <input type=\"text\" name=\"buyer_name\" id=\"${buy_id}_buyer_name\" placeholder=\"Type a name\" maxlength=\"60\" autocomplete=\"off\" data-buyer-choice-target=\"name\">
+          </div>
+          ${qty_field}
+          <p class=\"buy-popover-hint\">Anyone but you: it counts toward their shopping, not yours.</p>
+          <div class=\"form-actions\">
+            <button type=\"button\" class=\"btn btn-quiet btn-small\" popovertarget=\"${buy_id}\" popovertargetaction=\"hide\">Never mind</button>
+            <button type=\"submit\" class=\"btn btn-primary btn-small\">${icon_labeled("check", "Mark it bought")}</button>
+          </div>
+        </form>
+      </div>")
+    }
+    if mine is .Some(m) {
+        actions.push("${form_open("/wishes/${w.id}/purchase", "delete", csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">${icon_labeled("undo", "Never mind")}</button></form>")
+        let _ = m
+    }
+    for p in marked {
+        actions.push("${form_open("/wishes/${w.id}/purchase", "delete", csrf)}<input type=\"hidden\" name=\"purchase_id\" value=\"${p.id}\"><button type=\"submit\" class=\"btn btn-quiet btn-small\">${icon_labeled("undo", "Never mind ${possessive(purchase_buyer_display_name(mut db, p))}")}</button></form>")
+    }
+    "<li class=\"wish-card${classes}\" id=\"wish_${w.id}\">
+      <div class=\"wish-main\">
+        <h3 class=\"wish-name\">${esc(w.name)}</h3>
+        ${wish_meta(w)}
+        <div class=\"wish-status\">${status_html}</div>
+        ${track_html}
+      </div>
+      <div class=\"wish-actions\">${actions}</div>
+    </li>"
+}
+
+fn track_block(mut db: bsqlite.Database, t: Purchase, w: Wish, csrf: str, ids: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let steps = purchase_progresses()
+    let at = if t.progress >= 0 && t.progress < 4 { t.progress } else { 0 }
+    let step_btns = ""
+    for idx in 0..steps.len() {
+        let step = steps[idx].clone()
+        let step_icon = match step { "in_cart" => "shopping_cart", "ordered" => "truck", "arrived" => "package", _ => "gift" }
+        let label = match step { "in_cart" => "In cart", "ordered" => "Ordered", "arrived" => "Arrived", _ => "Wrapped" }
+        step_btns.push("${form_open("/wishes/${w.id}/purchase", "patch", csrf)}<input type=\"hidden\" name=\"progress\" value=\"${step}\"><button type=\"submit\" class=\"progress-step ${if idx.to_i64() <= at { "is-done" } else { "" }}\" aria-pressed=\"${idx.to_i64() == at}\" ${if idx.to_i64() == at { "disabled" } else { "" }}>${icon(step_icon)}<span>${label}</span></button></form>")
+    }
+    let give = give_popover(t, w, csrf, ids)
+    let gives_line = match purchase_gives_itself_on(mut db, t) {
+        .Some(d) => "<p class=\"given-line\">Marked given on its own on ${month_name(d.month)} ${d.day}, and ${esc(match find_user(mut db, w.user_id) { .Some(u) => u.display_name.clone(), .None => "" })} will see it then.</p>",
+        .None => "",
+    }
+    let info = tracking_info(t.tracking)
+    let tracking_html = if info.is_some() || t.progress == 0 || t.progress == 1 {
+        let tracking_id = "tracking_${ids}"
+        let label_html = match info {
+            .Some(inf) => match inf.url {
+                .Some(u) => "<span class=\"tracking-label\">${icon("truck")}<a class=\"tracking-link\" href=\"${esc(u)}\" target=\"_blank\" rel=\"noopener noreferrer\"><span>${esc(inf.label)}</span>${icon("external")}</a></span><button type=\"button\" class=\"btn btn-quiet btn-small btn-icon\" popovertarget=\"${tracking_id}\" aria-label=\"Change tracking for ${esc(w.name)}\">${icon("pencil")}</button>",
+                .None => "<span class=\"tracking-label\">${icon("truck")}<span class=\"tracking-copy\" data-controller=\"clipboard\"><code data-clipboard-target=\"source\">${esc(inf.label)}</code><button type=\"button\" class=\"btn btn-quiet btn-small\" data-clipboard-target=\"button\" data-action=\"clipboard#copy\">Copy</button></span></span><button type=\"button\" class=\"btn btn-quiet btn-small btn-icon\" popovertarget=\"${tracking_id}\" aria-label=\"Change tracking for ${esc(w.name)}\">${icon("pencil")}</button>",
+            },
+            .None => "<button type=\"button\" class=\"btn btn-quiet btn-small tracking-add\" popovertarget=\"${tracking_id}\">${icon_labeled("plus", "Add tracking")}</button>",
+        }
+        let hint = match info { .Some(_) => " Empty the box to take it off.", .None => if t.progress == 0 { " Saving it moves this to Ordered." } else { "" } }
+        "<div class=\"tracking-line\">${label_html}
+          <div class=\"buy-popover tracking-popover\" id=\"${tracking_id}\" popover role=\"dialog\" aria-labelledby=\"${tracking_id}_title\" data-controller=\"popover-form\" data-action=\"turbo:submit-end->popover-form#closeOnSuccess\">
+            <h3 id=\"${tracking_id}_title\">${icon("truck")}Tracking for ${esc(w.name)}</h3>
+            ${form_open("/wishes/${w.id}/purchase", "patch", csrf)}
+              <div class=\"form-field\">
+                <label for=\"${tracking_id}_field\">Tracking number or link</label>
+                <input type=\"text\" name=\"tracking\" id=\"${tracking_id}_field\" maxlength=\"2000\" autocomplete=\"off\" autofocus autocapitalize=\"off\" spellcheck=\"false\" placeholder=\"1Z999AA10123456784 or a link\" value=\"${esc(match t.tracking { .Some(v) => v.clone(), .None => "" })}\">
+              </div>
+              <p class=\"buy-popover-hint\">Paste the link from your order, or type the number: UPS, USPS and FedEx numbers turn into links.${hint}</p>
+              <div class=\"form-actions\">
+                <button type=\"button\" class=\"btn btn-quiet btn-small\" popovertarget=\"${tracking_id}\" popovertargetaction=\"hide\">Never mind</button>
+                <button type=\"submit\" class=\"btn btn-primary btn-small\">${icon_labeled("check", "Save")}</button>
+              </div>
+            </form>
+          </div>
+        </div>"
+    } else { "" }
+    "<div class=\"progress-steps\" role=\"group\" aria-label=\"How far along ${esc(w.name)} is\">${step_btns}${give}</div>
+    ${gives_line}
+    ${tracking_html}
+    ${paid_block(t, w, csrf, ids)}"
+}
+
+fn give_popover(t: Purchase, w: Wish, csrf: str, ids: str) -> str {
+    let id = "give_${ids}"
+    let person = ""
+    let _ = person
+    let first_li = if t.quantity < w.quantity && wish_listed(w) {
+        "${t.quantity} of the ${w.quantity} they wanted comes off your wishlist."
+    } else {
+        "It's removed from your wishlist."
+    }
+    "<button type=\"button\" class=\"progress-step\" popovertarget=\"${id}\">${icon("party")}<span>Given</span></button>
+  <div class=\"buy-popover give-popover\" id=\"${id}\" popover role=\"dialog\" aria-labelledby=\"${id}_title\" data-controller=\"popover-form\" data-action=\"turbo:submit-end->popover-form#closeOnSuccess\">
+    <h3 id=\"${id}_title\">${icon("party")}Did you give ${esc(w.name)}?</h3>
+    <p>Once it's given:</p>
+    <ul><li>${first_li}</li><li><strong>They will see it</strong>, and that it's from you.</li><li>It moves to your archive at the bottom of Shopping.</li></ul>
+    <p class=\"buy-popover-hint\">This can't be undone, so wait until they've opened it.</p>
+    ${form_open("/wishes/${w.id}/purchase/give", "post", csrf)}
+      <div class=\"form-actions\">
+        <button type=\"button\" class=\"btn btn-quiet btn-small\" popovertarget=\"${id}\" popovertargetaction=\"hide\">Not yet</button>
+        <button type=\"submit\" class=\"btn btn-primary btn-small\">${icon_labeled("check", "Yes, it's given")}</button>
+      </div>
+    </form>
+  </div>"
+}
+
+fn paid_block(t: Purchase, w: Wish, csrf: str, ids: str) -> str {
+    let id = "paid_${ids}"
+    let several = t.quantity > 1
+    let label_html = match t.paid_cents {
+        .Some(p) => "<span class=\"tracking-label\">${icon("dollar")}<span>You paid <strong>${money(p)}</strong>${if several { " each, <strong>${money(p * t.quantity)}</strong> in all" } else { "" }}</span></span><button type=\"button\" class=\"btn btn-quiet btn-small btn-icon\" popovertarget=\"${id}\" aria-label=\"Change what you paid for ${esc(w.name)}\">${icon("pencil")}</button>",
+        .None => "<button type=\"button\" class=\"btn btn-quiet btn-small tracking-add\" popovertarget=\"${id}\">${icon_labeled("plus", "Add what you paid")}</button>",
+    }
+    let paid_value = match t.paid_cents { .Some(p) => "${format_cents(p)}", .None => "" }
+    let hint = if t.paid_cents.is_some() { " Empty the box to take it off." } else { "" }
+    "<div class=\"tracking-line paid-line\">${label_html}
+  <div class=\"buy-popover paid-popover\" id=\"${id}\" popover role=\"dialog\" aria-labelledby=\"${id}_title\" data-controller=\"popover-form\" data-action=\"turbo:submit-end->popover-form#closeOnSuccess\">
+    <h3 id=\"${id}_title\">${icon("dollar")}What you paid for ${esc(w.name)}</h3>
+    ${form_open("/wishes/${w.id}/purchase", "patch", csrf)}
+      <div class=\"form-field\">
+        <label for=\"${id}_field\">${if several { "Price for each of the ${t.quantity}" } else { "Price" }}</label>
+        <div class=\"money-field\"><span aria-hidden=\"true\">$</span>
+        <input type=\"text\" name=\"paid\" id=\"${id}_field\" inputmode=\"decimal\" autocomplete=\"off\" autofocus placeholder=\"${format_cents(w.price_cents)}\" value=\"${paid_value}\"></div>
+      </div>
+      <p class=\"buy-popover-hint\">Only you see this. Your totals use it instead of the list price.${hint}</p>
+      <div class=\"form-actions\">
+        <button type=\"button\" class=\"btn btn-quiet btn-small\" popovertarget=\"${id}\" popovertargetaction=\"hide\">Never mind</button>
+        <button type=\"submit\" class=\"btn btn-primary btn-small\">${icon_labeled("check", "Save")}</button>
+      </div>
+    </form>
+  </div>
+</div>"
+}
+
+pub fn format_cents(cents: i64) -> str {
+    let dollars = cents / 100
+    let rem = cents % 100
+    if rem < 10 { "${dollars}.0${rem}" } else { "${dollars}.${rem}" }
+}
+
+fn changes_popover(mut db: bsqlite.Database, m: Purchase, w: Wish, id: str) -> str needs { std.sys.Fs } {
+    let changes = purchase_wish_changes(m, w)
+    let owner_name = match find_user(mut db, w.user_id) { .Some(u) => u.display_name.clone(), .None => "" }
+    if !purchase_seen_details(m) {
+        "<div class=\"changes-popover\" id=\"${id}\" popover role=\"dialog\" aria-labelledby=\"${id}_title\">
+          <h3 id=\"${id}_title\">${icon("pencil")}What changed</h3>
+          <p>${esc(owner_name)} changed this after you bought it, but this was bought before Wishlists kept track of the details, so we can't say what changed.</p>
+          <button type=\"button\" class=\"btn btn-small\" popovertarget=\"${id}\" popovertargetaction=\"hide\">Got it</button>
+        </div>"
+    } else {
+        let items = ""
+        let has_non_qty = false
+        for c in changes {
+            match c.field {
+                "name" => items.push("<dt>Name</dt><dd><del>${esc(c.was)}</del> ${icon("arrow_right")} <ins>${esc(c.now)}</ins></dd>"),
+                "price_cents" => { has_non_qty = true; let was_c = parse_i64_safe(c.was) ?? 0; let now_c = parse_i64_safe(c.now) ?? 0; items.push("<dt>Price</dt><dd><del>${money(was_c)}</del> ${icon("arrow_right")} <ins>${money(now_c)}</ins></dd>") },
+                "quantity" => items.push("<dt>How many they want</dt><dd><del>${esc(c.was)}</del> ${icon("arrow_right")} <ins>${esc(c.now)}</ins></dd>"),
+                _ => { has_non_qty = true; items.push("<dt>Link</dt><dd><del>${esc(link_host_of(c.was.clone()))}</del> ${icon("arrow_right")} <ins>${esc(c.now)}</ins></dd>") },
+            }
+        }
+        let hint = if has_non_qty { "<p class=\"changes-hint\">Worth a look in case it's not what you got. Already have it? It still counts as bought.</p>" } else { "" }
+        "<div class=\"changes-popover\" id=\"${id}\" popover role=\"dialog\" aria-labelledby=\"${id}_title\">
+          <h3 id=\"${id}_title\">${icon("pencil")}What changed</h3>
+          <p>Since you bought it, ${esc(owner_name)} changed:</p>
+          <dl class=\"changes-list\">${items}</dl>
+          ${hint}
+          <button type=\"button\" class=\"btn btn-small\" popovertarget=\"${id}\" popovertargetaction=\"hide\">Got it</button>
+        </div>"
+    }
+}
+
+pub fn person_view(mut db: bsqlite.Database, secret: str, viewer: User, person: User, csrf: str, open: Vec<Wish>, bought: Vec<Wish>, members: Vec<User>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let christmas = christmas_mode(mut db, secret)
+    let total = open.len() + bought.len()
+    let open_html = ""
+    if !open.is_empty() {
+        let items = ""
+        for w in open { items.push(person_wish_card(mut db, viewer, wish_status(mut db, w.clone(), viewer), members.clone(), csrf, .None, "")) }
+        open_html.push("<h2 class=\"section-title\">${icon("sparkles")}Up for grabs</h2><ul class=\"wish-list\">${items}</ul>")
+    } else if !bought.is_empty() {
+        open_html.push("<p class=\"empty-hint\">${icon("party")}<span>Everything on ${possessive(person.display_name.clone())} list is bought. Nice work, everyone.</span></p>")
+    }
+    let bought_html = ""
+    if !bought.is_empty() {
+        let items = ""
+        for w in bought { items.push(person_wish_card(mut db, viewer, wish_status(mut db, w.clone(), viewer), members.clone(), csrf, .None, "")) }
+        bought_html.push("<h2 class=\"section-title\">${icon("check_circle")}Already bought</h2><ul class=\"wish-list\">${items}</ul>")
+    }
+    let body = if open.is_empty() && bought.is_empty() {
+        "<div class=\"empty-state\"><span class=\"banner-icon\">${icon("gift")}</span><h2>Nothing here yet</h2><p>${esc(person.display_name)} hasn't added any wishes. Give them a nudge!</p></div>"
+    } else {
+        "${open_html}${bought_html}"
+    }
+    "<div class=\"profile-header\">
+    ${avatar(mut db, person, "person-avatar profile-avatar", false, christmas)}
+    <div class=\"profile-heading\">
+      <h1>${possessive(person.display_name.clone())} list</h1>
+      <div class=\"meta-line\"><span>${pluralize(total.to_i64(), "wish", "wishes")}</span>${birthday_hint(mut db, person)}</div>
+    </div>
+  </div>
+  <p class=\"secret-note\">${icon("eye_off")}
+    <span>${esc(person.display_name)} can't see any of this: not who bought what, not even that anything's been bought.</span>
+  </p>
+  ${body}"
+}
+
+pub fn shopping_view(mut db: bsqlite.Database, secret: str, user: User, csrf: str, groups: Vec<(User, Vec<Purchase>)>, total_cents: i64, others: Vec<User>, counts: Vec<(i64, ListCount)>, given: Vec<Gift>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let christmas = christmas_mode(mut db, secret)
+    let summary = ""
+    if !groups.is_empty() {
+        let counts_by = [0i64, 0i64, 0i64, 0i64]
+        for (_person, purchases) in groups {
+            for p in purchases {
+                if p.progress >= 0 && p.progress < 4 { counts_by[p.progress.to_u64()] += p.quantity }
+            }
+        }
+        let labels = ["in_cart", "ordered", "arrived", "wrapped"]
+        let icons = ["shopping_cart", "truck", "package", "gift"]
+        let words = ["to order", "on the way", "to wrap", "wrapped"]
+        let items = ""
+        for i in 0..4 {
+            items.push("<li class=\"progress-${labels[i]}${if counts_by[i] == 0 { " is-none" } else { "" }}\">${icon(icons[i])}<strong>${counts_by[i]}</strong> ${words[i]}</li>")
+        }
+        summary.push("<ul class=\"progress-summary\" aria-label=\"How far along your gifts are\">${items}</ul>")
+    }
+    let chips = ""
+    if !others.is_empty() {
+        for person in others {
+            let total: i64 = 0
+            let open: i64 = 0
+            for (uid, lc) in counts { if uid == person.id { total = lc.wishes; open = lc.open } }
+            let small = if total == 0 { "Nothing yet" } else if open == 0 { "All bought" } else { "${open} up for grabs" }
+            chips.push("<li><a class=\"shop-list-chip\" href=\"/people/${person.id}\" style=\"--user-color: ${esc(person.color)}; --user-fg: ${contrast_color(person.color.clone())}\">${avatar(mut db, person, "person-avatar", false, christmas)}<span class=\"shop-list-name\">${esc(person.display_name)}<small>${small}</small></span></a></li>")
+        }
+    }
+    let shop_nav = if !others.is_empty() { "<nav class=\"shop-lists\" aria-label=\"Everyone's lists\"><h2 class=\"section-title\">${icon("gift")}Shop a list</h2><ul class=\"shop-list-chips\">${chips}</ul></nav>" } else { "" }
+    let groups_html = ""
+    if groups.is_empty() {
+        groups_html.push("<div class=\"empty-state\"><span class=\"banner-icon\">${icon("shopping_bag")}</span><h2>${if !given.is_empty() { "All given" } else { "Nothing bought yet" }}</h2><p>When you tap <strong>Bought</strong> on someone's list, it shows up here so you can keep track.</p></div>")
+    } else {
+        for (person, purchases) in groups {
+            let subtotal: i64 = 0
+            let items = ""
+            for p in purchases {
+                let wish = find_wish(mut db, p.wish_id) ?? continue
+                subtotal += purchase_cost_cents(mut db, p)
+                items.push(person_wish_card(mut db, user, wish_status(mut db, wish, user), others.clone(), csrf, .Some(p.clone()), "shop"))
+            }
+            groups_html.push("<section class=\"shopping-group\">
+        <h2 class=\"shopping-person\">${avatar(mut db, person, "person-avatar", false, christmas)}<a href=\"/people/${person.id}\">For ${esc(person.display_name)}</a><span class=\"shopping-subtotal\">${money(subtotal)}</span></h2>
+        <ul class=\"wish-list\">${items}</ul>
+      </section>")
+        }
+    }
+    let header_p = if !groups.is_empty() {
+        let qty_total: i64 = 0
+        for (_p, purchases) in groups { for p in purchases { qty_total += p.quantity } }
+        "<p>${pluralize(qty_total, "gift", "gifts")} for ${pluralize(groups.len().to_i64(), "person", "people")}, about <strong>${money(total_cents)}</strong> in all.</p>"
+    } else { "" }
+    let archive = if !given.is_empty() { gifts_archive(mut db, given, "Given", true, "Gifts you've given. Only you see this list; each person sees what they got from you.", csrf) } else { "" }
+    "<div class=\"page-header\">
+    <div>
+      <h1>Your shopping</h1>
+      ${header_p}
+    </div>
+  </div>
+  ${summary}
+  ${shop_nav}
+  ${groups_html}
+  ${archive}"
+}

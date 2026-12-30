@@ -1,0 +1,63 @@
+namespace blood_wishlist
+
+// Domain: what a viewer may see about a wish (ports WishStatus)
+// and per-list counts for shoppers. Never computed for the wish's
+// own owner: the owner sees no purchase facts at all.
+
+pub struct WishStatus {
+    pub wish: Wish,
+    pub viewer: User,
+    pub purchases: Vec<Purchase>,
+}
+
+pub fn wish_status(mut db: bsqlite.Database, wish: Wish, viewer: User) -> WishStatus needs { std.sys.Fs } {
+    WishStatus { wish: wish.clone(), viewer: viewer.clone(), purchases: purchases_for_wish(mut db, wish.id) }
+}
+
+pub fn status_bought(st: WishStatus) -> i64 {
+    let total: i64 = 0
+    for p in st.purchases { total += p.quantity }
+    total
+}
+
+pub fn status_remaining(st: WishStatus) -> i64 {
+    let r = st.wish.quantity - status_bought(st)
+    if r < 0 { 0 } else { r }
+}
+
+pub fn status_all_bought(st: WishStatus) -> bool { status_remaining(st) == 0 }
+
+pub fn status_mine(st: WishStatus) -> Option<Purchase> {
+    for p in st.purchases {
+        if p.user_id == .Some(st.viewer.id) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn status_marked_by(st: WishStatus, viewer_id: i64) -> Vec<Purchase> {
+    let out = Vec.new<Purchase>()
+    for p in st.purchases {
+        if p.recorded_by_id == .Some(viewer_id) && p.user_id != .Some(viewer_id) { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn status_buyer_names(mut db: bsqlite.Database, st: WishStatus) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for p in st.purchases {
+        if p.user_id == .Some(st.viewer.id) { out.push("you") } else { out.push(purchase_buyer_display_name(mut db, p)) }
+    }
+    out
+}
+
+pub struct ListCount {
+    pub wishes: i64,
+    pub open: i64,
+}
+
+pub fn space_list_counts(mut db: bsqlite.Database, space_id: i64, viewer: User) -> Vec<(i64, ListCount)> needs { std.sys.Fs } {
+    let rows = try { query_rows(mut db, "SELECT users.id, COUNT(wishes.id), COALESCE(SUM(CASE WHEN wishes.removed_at IS NULL AND wishes.quantity > COALESCE((SELECT SUM(purchases.quantity) FROM purchases WHERE purchases.wish_id = wishes.id), 0) THEN 1 ELSE 0 END), 0) FROM users LEFT JOIN wishes ON wishes.user_id = users.id AND wishes.removed_at IS NULL WHERE users.space_id = ?1 AND users.id != ?2 GROUP BY users.id ORDER BY users.display_name", [p_int(space_id), p_int(viewer.id)])? } catch { _ => return Vec.new<(i64, ListCount)>() }
+    let out = Vec.new<(i64, ListCount)>()
+    for row in rows { out.push((v_int(row, 0), ListCount { wishes: v_int(row, 1), open: v_int(row, 2) })) }
+    out
+}

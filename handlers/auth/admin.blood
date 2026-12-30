@@ -1,0 +1,306 @@
+namespace blood_wishlist
+
+// Handlers: admin (spaces, invitations, people, settings,
+// backup). Admins see who is in each space, never private data.
+
+fn need_admin(mut ctx: Ctx) -> Option<User>  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    match ctx.user { .Some(u) => if u.admin { .Some(u.clone()) } else { .None }, .None => .None }
+}
+
+fn handle_admin_root(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    if app_url(mut ctx.db, ctx.secret).is_none() {
+        session_set(mut ctx.db, ctx.token, "app_url_remembered", .Some("1"), ctx.now)
+    }
+    html_page(mut ctx, "Spaces", admin_layout("spaces", admin_spaces_view(mut ctx.db, all_spaces(mut ctx.db), user.space_id, ctx.csrf)), false)
+}
+
+fn handle_admin_spaces_index(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    html_page(mut ctx, "Spaces", admin_layout("spaces", admin_spaces_view(mut ctx.db, all_spaces(mut ctx.db), user.space_id, ctx.csrf)), false)
+}
+
+fn handle_admin_space_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    let name = squish(form_get_or(pairs, "space[name]", ""))
+    if name.is_empty() {
+        html_page_status(mut ctx, 422u16, "Spaces", admin_layout("spaces", admin_spaces_view(mut ctx.db, all_spaces(mut ctx.db), user.space_id, ctx.csrf)))
+    } else {
+        match create_space(mut ctx.db, name, ctx.now) {
+            .Some(id) => { flash_notice(mut ctx, "${name} is ready. Invite its first person; they can invite the rest."); redirect("/admin/invitations/new?space_id=${id}&organizer=1") }
+            .None => redirect("/admin/spaces"),
+        }
+    }
+}
+
+fn handle_admin_space_edit(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let space = match find_space(mut ctx.db, id) { .Some(s) => s, .None => return not_found_page(mut ctx) }
+    let members = space_users(mut ctx.db, id)
+    let rows = ""
+    for m in members {
+        let toggle = form_open("/admin/users/${m.id}", "patch", ctx.csrf)
+        rows.push("<tr><td>${esc(m.display_name)}${if m.id == user.id { " (you)" } else { "" }}</td><td>${esc(m.email)}</td><td>${toggle}<button type=\"submit\" class=\"btn btn-quiet btn-small\" ${if m.id == user.id { "disabled" } else { "" }}>${if m.organizer { "Yes: remove" } else { "No: make organizer" }}</button><input type=\"hidden\" name=\"user[organizer]\" value=\"${if m.organizer { "0" } else { "1" }}\"></form></td></tr>")
+    }
+    let members_html = if members.is_empty() {
+        "<p class=\"empty-hint\">${icon("user_plus")}<span>Nobody yet. Invite someone as an organizer and they can bring in the rest.</span></p>"
+    } else {
+        "<div class=\"table-wrap\"><table><thead><tr><th>Name</th><th>Email</th><th>Organizer</th></tr></thead><tbody>${rows}</tbody></table></div><p><small>Organizers can invite people into ${esc(space.name)}. Delete accounts from the People tab.</small></p>"
+    }
+    let body = "<div class=\"page-header\"><h1>${esc(space.name)}</h1></div><section class=\"account-section\"><h2>People</h2>${members_html}</section><section class=\"account-section\"><h2>Name</h2><div class=\"form-card\">${form_open("/admin/spaces/${space.id}", "patch", ctx.csrf)}<div class=\"form-field\"><label for=\"space_name\">Name</label><input type=\"text\" name=\"space[name]\" id=\"space_name\" required maxlength=\"80\" value=\"${esc(space.name)}\"></div><div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("save", "Save")}</button></div></form></div></section>"
+    html_page(mut ctx, space.name, admin_layout("spaces", body), false)
+}
+
+fn handle_admin_space_update(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    match find_space(mut ctx.db, id) {
+        .Some(space) => {
+            let name = squish(form_get_or(pairs, "space[name]", ""))
+            if !name.is_empty() { rename_space(mut ctx.db, space, name, ctx.now); flash_notice(mut ctx, "Saved.") }
+            redirect("/admin/spaces/${id}/edit")
+        }
+        .None => not_found_page(mut ctx),
+    }
+}
+
+fn handle_admin_space_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    match find_space(mut ctx.db, id) {
+        .Some(space) => {
+            if space.id == user.space_id {
+                flash_alert(mut ctx, "That's your own space. It stays.")
+                return redirect("/admin/spaces/${id}/edit")
+            }
+            delete_space_cascade(mut ctx.db, space)
+            flash_notice(mut ctx, "${space.name} and everyone's lists in it are gone.")
+            redirect("/admin")
+        }
+        .None => not_found_page(mut ctx),
+    }
+}
+
+fn admin_invitation_form(mut ctx: Ctx, csrf: str, action: str, spaces: Vec<Space>, selected: i64, organizer: bool, email: str, note: str) -> str {
+    let opts = ""
+    for s in spaces { opts.push("<option value=\"${s.id}\" ${if s.id == selected { "selected" } else { "" }}>${esc(s.name)}</option>") }
+    "${form_open(action, "post", csrf)}<div class=\"form-field\"><label for=\"invitation_space_id\">Space</label><select name=\"invitation[space_id]\" id=\"invitation_space_id\">${opts}</select></div><div class=\"form-field\"><label for=\"invitation_email\">Email (optional)</label><input type=\"email\" name=\"invitation[email]\" id=\"invitation_email\" value=\"${esc(email)}\" autocomplete=\"off\" placeholder=\"Leave blank for a link anyone can use\"></div><div class=\"form-field\"><label for=\"invitation_note\">Note (optional)</label><input type=\"text\" name=\"invitation[note]\" id=\"invitation_note\" maxlength=\"200\" value=\"${esc(note)}\"></div><div class=\"form-field\"><input type=\"checkbox\" name=\"invitation[organizer]\" id=\"invitation_organizer\" value=\"1\" ${if organizer { "checked" } else { "" }}><label for=\"invitation_organizer\">Organizer (can invite people)</label></div><div class=\"form-actions\"><button type=\"submit\" class=\"btn btn-primary\">${icon_labeled("user_plus", "Invite")}</button></div></form>"
+}
+
+fn handle_admin_invitations_index(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    let rows = ""
+    for inv in all_invitations(mut ctx.db) {
+        let space_name = match find_space(mut ctx.db, inv.space_id) { .Some(s) => s.name.clone(), .None => "" }
+        let by = match inv.invited_by_id { .Some(id) => match find_user(mut ctx.db, id) { .Some(u) => u.display_name.clone(), .None => "Unknown" }, .None => "Unknown" }
+        let actions = if invitation_pending(inv, ctx.now) {
+            "${form_open("/admin/invitations/${inv.id}/resend", "post", ctx.csrf)}<button type=\"submit\" class=\"btn btn-quiet btn-small\">New link</button></form>${form_open("/admin/invitations/${inv.id}", "delete", ctx.csrf)}<button type=\"submit\" class=\"btn btn-danger btn-small\">Never mind</button></form>"
+        } else { "" }
+        rows.push("<tr><td>${esc(match inv.email { .Some(e) => e, .None => "Link only" })}${if inv.organizer { "<br><small>as an organizer</small>" } else { "" }}</td><td>${esc(space_name)}</td><td>${esc(by)}</td><td><span class=\"status-chip status-${if inv.accepted_at.is_some() { "completed" } else if inv.expires_at <= ctx.now { "undone" } else { "planned" }}\">${invitation_status(inv, ctx.now)}</span></td><td>${fmt_date_long(civil_from_days(inv.expires_at / 86400))}</td><td class=\"table-actions\">${actions}</td></tr>")
+    }
+    let body = "<div class=\"page-header\"><h1>Invitations</h1><a class=\"btn btn-primary\" href=\"/admin/invitations/new\">${icon_labeled("user_plus", "Invite someone")}</a></div><div class=\"table-wrap\"><table><thead><tr><th>Email</th><th>Space</th><th>Invited by</th><th>Status</th><th>Expires</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>"
+    html_page(mut ctx, "Invitations", admin_layout("invitations", body), false)
+}
+
+fn handle_admin_invitation_new(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    let spaces = all_spaces(mut ctx.db)
+    let selected = form_get_i64(pairs, "space_id") ?? user.space_id
+    let organizer = form_get(pairs, "organizer").is_some()
+    let body = "<h1>Invite someone</h1><p class=\"page-intro\">Into any space. Someone you invite as an organizer can invite the rest of their family.</p><div class=\"form-card\">${admin_invitation_form(mut ctx, ctx.csrf, "/admin/invitations", spaces, selected, organizer, "", "")}</div>"
+    html_page(mut ctx, "Invite someone", admin_layout("invitations", body), false)
+}
+
+fn handle_admin_invitation_create(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let space_id = form_get_i64(pairs, "invitation[space_id]") ?? user.space_id
+    if find_space(mut ctx.db, space_id).is_none() { return not_found_page(mut ctx) }
+    let email_raw = squish(form_get_or(pairs, "invitation[email]", ""))
+    let email: Option<str> = if email_raw.is_empty() { .None } else { .Some(to_lower_ascii(email_raw)) }
+    if email is .Some(e) && !valid_email(e) {
+        flash_alert(mut ctx, "Email doesn't look right.")
+        return redirect("/admin/invitations/new")
+    }
+    let note_raw = squish(form_get_or(pairs, "invitation[note]", ""))
+    let organizer = form_get(pairs, "invitation[organizer]") is .Some("1")
+    match create_invitation(mut ctx.db, space_id, .Some(user.id), email, if note_raw.is_empty() { .None } else { .Some(note_raw) }, organizer, ctx.now) {
+        .Some((inv, raw)) => {
+            if email is .Some(e) {
+                mail_invitation(mut ctx.db, ctx.secret, find_space(mut ctx.db, space_id) ?? Space { id: space_id, name: "", created_at: 0, updated_at: 0, members_count: 0 }, user.display_name.clone(), email, raw)
+            }
+            session_set(mut ctx.db, ctx.token, "invite_link_${inv.id}", .Some("${app_base_url(mut ctx.db, ctx.secret)}/invitations/${raw}"), ctx.now)
+            redirect("/admin/invitations/${inv.id}")
+        }
+        .None => { flash_alert(mut ctx, "Couldn't make that invitation. Try again."); redirect("/admin/invitations/new") }
+    }
+}
+
+fn handle_admin_invitation_show(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) => {
+            let url = session_get(mut ctx.db, ctx.token, "invite_link_${id}") ?? ""
+            let body = "<h1>Invitation for ${esc(match inv.email { .Some(e) => e, .None => "someone new" })}</h1><p class=\"page-intro\">To join <strong>${esc(match find_space(mut ctx.db, inv.space_id) { .Some(s) => s.name.clone(), .None => "" })}</strong>${if inv.organizer { " as an organizer" } else { "" }}.</p>${invitation_link_view(inv, url, ctx.csrf)}"
+            html_page(mut ctx, "Invitation", admin_layout("invitations", body), false)
+        }
+        .None => not_found_page(mut ctx),
+    }
+}
+
+fn handle_admin_invitation_resend(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    match find_invitation(mut ctx.db, id) {
+        .Some(inv) if invitation_pending(inv, ctx.now) => {
+            if rotate_invitation_token(mut ctx.db, inv, ctx.now) is .Some(raw) {
+                session_set(mut ctx.db, ctx.token, "invite_link_${id}", .Some("${app_base_url(mut ctx.db, ctx.secret)}/invitations/${raw}"), ctx.now)
+            }
+            redirect("/admin/invitations/${id}")
+        }
+        _ => { flash_alert(mut ctx, "That invitation can no longer be used."); redirect("/admin/invitations") }
+    }
+}
+
+fn handle_admin_invitation_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    delete_invitation(mut ctx.db, id)
+    flash_notice(mut ctx, "Invitation cancelled.")
+    redirect("/admin/invitations")
+}
+
+fn handle_admin_users_index(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    html_page(mut ctx, "People", admin_layout("users", admin_users_view(mut ctx.db, all_users(mut ctx.db), user.clone(), ctx.csrf)), false)
+}
+
+fn handle_admin_user_update(mut ctx: Ctx, id: i64, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    match find_user(mut ctx.db, id) {
+        .Some(target) => {
+            match form_get(pairs, "user[organizer]") {
+                .Some("1") => exec_ignore(mut ctx.db, "UPDATE users SET organizer = 1 WHERE id = ?1", [p_int(id)]),
+                .Some("0") => exec_ignore(mut ctx.db, "UPDATE users SET organizer = 0 WHERE id = ?1", [p_int(id)]),
+                _ => (),
+            }
+            redirect("/admin/spaces/${target.space_id}/edit")
+        }
+        .None => not_found_page(mut ctx),
+    }
+}
+
+fn handle_admin_user_destroy(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    if id == user.id {
+        flash_alert(mut ctx, "You can't delete your own account.")
+        return redirect("/admin/users")
+    }
+    match find_user(mut ctx.db, id) {
+        .Some(target) => {
+            delete_user_cascade(mut ctx.db, target)
+            flash_notice(mut ctx, "${target.display_name}'s account and lists are gone.")
+            redirect("/admin/users")
+        }
+        .None => not_found_page(mut ctx),
+    }
+}
+
+fn handle_admin_user_reset_security(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    if find_user(mut ctx.db, id) is .Some(target) {
+        sign_out_everywhere(mut ctx.db, target, ctx.now)
+        delete_all_passkeys(mut ctx.db, target.id)
+        disable_two_factor(mut ctx.db, target, ctx.now)
+        flash_notice(mut ctx, "Security reset for ${target.display_name}: signed out everywhere, passkeys and two-step verification removed.")
+    }
+    redirect("/admin/users")
+}
+
+fn handle_admin_user_password_link(mut ctx: Ctx, id: i64) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    if find_user(mut ctx.db, id) is .Some(target) {
+        if issue_password_reset(mut ctx.db, target, ctx.now) is .Some(raw) {
+            mail_password_reset(mut ctx.db, ctx.secret, target, raw)
+            flash_notice(mut ctx, "Password reset link emailed to ${target.email}.")
+        }
+    }
+    redirect("/admin/users")
+}
+
+fn handle_admin_settings_show(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    let body = admin_settings_view(mut ctx.db, ctx.secret, ctx.csrf, user.email.clone(), app_name(mut ctx.db, ctx.secret), app_url(mut ctx.db, ctx.secret) ?? "", setting_get(mut ctx.db, ctx.secret, "smtp_host") ?? "", setting_get(mut ctx.db, ctx.secret, "smtp_port") ?? "587", setting_get(mut ctx.db, ctx.secret, "smtp_user") ?? "", setting_get(mut ctx.db, ctx.secret, "smtp_from") ?? "", christmas_mode(mut ctx.db, ctx.secret))
+    html_page(mut ctx, "Settings", admin_layout("settings", body), false)
+}
+
+fn handle_admin_settings_update(mut ctx: Ctx, pairs: [(str, str)]) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    for key in ["app_name", "app_url", "smtp_host", "smtp_port", "smtp_user", "smtp_from"] {
+        let v = squish(form_get_or(pairs, "settings[${key}]", ""))
+        setting_set(mut ctx.db, ctx.secret, key, if v.is_empty() { .None } else { .Some(v) })
+    }
+    setting_set(mut ctx.db, ctx.secret, "christmas_mode", if form_get(pairs, "settings[christmas_mode]") is .Some("1") { .Some("true") } else { .None })
+    if form_get_or(pairs, "settings[smtp_password]", "").trim().is_empty() == false {
+        setting_set(mut ctx.db, ctx.secret, "smtp_password", .Some(form_get_or(pairs, "settings[smtp_password]", "")))
+    }
+    flash_notice(mut ctx, "Settings saved.")
+    redirect("/admin/settings")
+}
+
+fn handle_admin_settings_test_email(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let body = "<h1>Test email</h1><p>This is a test email from ${esc(app_name(mut ctx.db, ctx.secret))}.</p>"
+    if send_mail(mut ctx.db, ctx.secret, user.email, "Test email from ${app_name(mut ctx.db, ctx.secret)}", body) {
+        flash_notice(mut ctx, "Test email sent to ${user.email}.")
+    } else {
+        flash_alert(mut ctx, "The test email failed. Check the SMTP settings.")
+    }
+    redirect("/admin/settings")
+}
+
+fn handle_admin_backup_show(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    html_page(mut ctx, "Backup", admin_layout("backup", admin_backup_view(ctx.csrf)), false)
+}
+
+fn handle_admin_backup_create(mut ctx: Ctx) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    match backup_create(mut ctx.db, ctx.secret, db_path()) {
+        .Some(bytes) => http.Response.bytes(200u16, bytes).with_added_header("Content-Type", "application/zip").with_added_header("Content-Disposition", "attachment; filename=\"wishlists-backup.zip\""),
+        .None => { flash_alert(mut ctx, "Couldn't make a backup. Try again."); redirect("/admin/backup") }
+    }
+}
+
+fn handle_admin_backup_restore(mut ctx: Ctx, parts: Vec<Part>) -> http.Response  needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+    let user = match need_admin(mut ctx) { .Some(u) => u, .None => return redirect("/") }
+    let _ = user
+    for part in parts {
+        if (part.name == "backup" || part.name == "file") && part.filename is .Some(_) {
+            let result = backup_restore(mut ctx.db, ctx.secret, part.data.view_of(), true, db_path())
+            if result.ok {
+                session_delete(mut ctx.db, ctx.token)
+                let res = redirect("/users/sign_in")
+                res = clear_cookie_header(res, "session")
+                res = clear_cookie_header(res, "remember")
+                return res
+            }
+            flash_alert(mut ctx, "${result.message} Nothing was changed.")
+            return redirect("/admin/backup")
+        }
+    }
+    flash_alert(mut ctx, "Choose a backup zip to restore.")
+    redirect("/admin/backup")
+}

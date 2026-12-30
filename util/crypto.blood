@@ -1,0 +1,106 @@
+namespace blood_wishlist
+
+// Utilities: random tokens, password hashing (Argon2id),
+// and TOTP (RFC 6238, HMAC-SHA1, 6 digits, 30s, +-1 step).
+
+pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    std.sys.Random.bytes(n)?
+}
+
+pub fn random_token(nbytes: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    b64url_encode(random_bytes(nbytes)?)
+}
+
+pub fn hash_token(raw: str) -> str { sha256_hex_str(raw) }
+
+/// Argon2id password hash, stored as `argon2id$mem$iter$par$outlen$salt_b64$hash_b64`.
+pub fn hash_password(password: str) -> str needs { std.sys.Random } fails { std.os.Errno, std.crypto.Argon2Error } {
+    let salt = random_bytes(16)?
+    let hash = std.crypto.argon2id(str_bytes(password), salt, 19456, 2, 1, 32)?
+    let out = "argon2id$19456$2$1$32$"
+    out.push(b64url_encode(salt))
+    out.push("$")
+    out.push(b64url_encode(hash))
+    out
+}
+
+pub fn verify_password(password: str, stored: str) -> bool {
+    let parts = stored.split("$")
+    if parts.len() != 7 || parts[0] != "argon2id" { return false }
+    let mem = parse_u64_safe(parts[1]) ?? return false
+    let iter = parse_u64_safe(parts[2]) ?? return false
+    let par = parse_u64_safe(parts[3]) ?? return false
+    let outlen = parse_u64_safe(parts[4]) ?? return false
+    let salt = b64url_decode(parts[5]) ?? return false
+    let expected = b64url_decode(parts[6]) ?? return false
+    let got: Vec<u8> = try {
+        std.crypto.argon2id(str_bytes(password), salt, mem.to_u32(), iter.to_u32(), par.to_u32(), outlen)?
+    } catch { _ => return false }
+    if got.len() != expected.len() { return false }
+    std.crypto.ct_eq(got.view_of(), expected.view_of())
+}
+
+pub fn password_set(stored: str) -> bool { !stored.trim().is_empty() }
+
+/// TOTP (RFC 6238, HMAC-SHA1, 6 digits, 30s, ±1 step) — port of `HearthAuth::Totp`.
+pub fn totp_code(secret: [u8], unix_secs: i64) -> str {
+    let counter = unix_secs / 30
+    let msg = Vec.with_capacity(8)
+    let shift: i64 = 56
+    while shift >= 0 {
+        msg.push(((counter >> shift) & 255).to_u8())
+        shift -= 8
+    }
+    let digest = std.crypto.hmac_sha1(secret, msg.view_of())
+    let offset = digest[19] & 15
+    let binary = (((digest[offset].to_u32() & 127) << 24) | (digest[offset + 1].to_u32() << 16) | (digest[offset + 2].to_u32() << 8) | digest[offset + 3].to_u32()) % 1000000
+    let s = "$binary"
+    if s.len() == 5 { "0$s" } else if s.len() == 4 { "00$s" } else if s.len() == 3 { "000$s" } else if s.len() == 2 { "0000$s" } else if s.len() == 1 { "00000$s" } else { s }
+}
+
+pub fn totp_valid(secret: [u8], code: str, unix_secs: i64) -> Option<i64> {
+    let clean = squish(code)
+    if clean.len() != 6 || !all_digits(clean) { return .None }
+    for delta in [-1i64, 0, 1] {
+        if totp_code(secret, unix_secs + delta * 30) == clean { return .Some(unix_secs / 30 + delta) }
+    }
+    .None
+}
+
+pub fn base32_encode(data: [u8]) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let out = ""
+    let bits: u32 = 0
+    let acc: u32 = 0
+    for b in data {
+        acc = (acc << 8) | b.to_u32()
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            out.push_char(char_of_byte(alphabet.byte(((acc >> bits) & 31).to_u64())))
+        }
+    }
+    if bits > 0 {
+        out.push_char(char_of_byte(alphabet.byte(((acc << (5 - bits)) & 31).to_u64())))
+    }
+    out
+}
+
+pub fn base32_decode(s: str) -> Option<Vec<u8>> {
+    let out = Vec.new<u8>()
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 61 || b == 32 || b == 45 { continue }
+        let v: u32 = if b >= 65 && b <= 90 { b.to_u32() - 65 } else if b >= 50 && b <= 55 { b.to_u32() - 24 } else { return .None }
+        acc = (acc << 5) | v
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 255).to_u8())
+            acc &= (1u32 << bits) - 1
+        }
+    }
+    .Some(out)
+}

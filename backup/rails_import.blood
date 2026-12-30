@@ -1,54 +1,9 @@
 namespace blood_wishlist
 
-// Backup: the whole app in one zip (manifest.json + database.sqlite3 +
-// files/<user_id>-<version> for photos), and restore, which replaces
-// the database. Ports Backup. Photos live in the database here, so the
-// database alone restores them; the files/ entries keep the format.
-
-pub fn backup_create(mut db: bsqlite.Database, secret: str, db_path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let tmp = "storage/backup-tmp-${unix_now()}.sqlite3"
-    let vacuumed = try { let _ = exec_p(mut db, "VACUUM INTO '${tmp}'", Vec.new<bsqlite.OwnedVal>())?; true } catch { _ => false }
-    let db_bytes = if vacuumed {
-        try { std.sys.Fs.read(tmp)? } catch { _ => return .None }
-    } else {
-        try { std.sys.Fs.read(db_path)? } catch { _ => return .None }
-    }
-    let manifest = "{\"format\":1,\"app\":\"${app_name(mut db, secret)}\",\"people\":${user_count(mut db)},\"spaces\":${count_rows(mut db, "SELECT COUNT(*) FROM spaces")},\"wishes\":${count_rows(mut db, "SELECT COUNT(*) FROM wishes")},\"files\":${photo_count(mut db)}}"
-    let archive = zip.Archive.new()
-    try { archive.put("manifest.json", str_bytes(manifest), zip.Method.Stored)? } catch { _ => return .None }
-    try { archive.put("database.sqlite3", db_bytes.view_of(), zip.Method.Stored)? } catch { _ => return .None }
-    for photo in all_photos(mut db) {
-        try { archive.put("files/${photo.user_id}-${photo.version}", photo.data.view_of(), zip.Method.Stored)? } catch { _ => () }
-    }
-    .Some(archive.to_bytes())
-}
-
-fn count_rows(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } {
-    let rows = try { query_rows0(mut db, sql)? } catch { _ => return 0 }
-    if rows.is_empty() { 0 } else { v_int(rows[0], 0) }
-}
-
-pub fn all_photos(mut db: bsqlite.Database) -> Vec<Photo> needs { std.sys.Fs } {
-    let rows = try { query_rows0(mut db, "SELECT id, user_id, version, content_type, data, created_at FROM photos ORDER BY id")? } catch { _ => return Vec.new<Photo>() }
-    let out = Vec.new<Photo>()
-    for row in rows {
-        let raw = v_blob(row, 4) ?? continue
-        let data = Vec.with_capacity(raw.len())
-        for b in raw { data.push(b) }
-        out.push(Photo { id: v_int(row, 0), user_id: v_int(row, 1), version: v_text(row, 2), content_type: v_text(row, 3), data, created_at: v_int(row, 5) })
-    }
-    out
-}
-
-// ---------- backups made by the Rails app ----------
-// A Rails backup is the same zip, but its database uses Rails' schema:
-// datetime text instead of Unix seconds, plaintext tokens instead of
-// digests, bcrypt passwords, and Active Storage for photos. Restoring one
-// converts it into this app's schema here, silently: the backup page and
-// its messages don't change. Passwords can't come across (bcrypt isn't
-// verifiable here), so those accounts sign in with an email link or reset
-// their password; two-step secrets are encrypted under another server's
-// key, so they're turned off, as Rails itself does on a foreign restore.
+// Backup: restoring a backup made by the Rails app.
+//
+// A Rails backup is the same zip, but its database uses
+// Rails' schema: this converts it into this app's schema.
 
 fn is_rails_db(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     let rows = try { query_rows0(mut db, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")? } catch { _ => return false }
@@ -226,62 +181,4 @@ fn convert_rails_db(mut src: bsqlite.Database, dest_path: str) -> bool needs { s
 
     close_db(move dst)
     true
-}
-
-pub struct BackupResult {
-    pub ok: bool,
-    pub message: str,
-}
-
-pub fn backup_restore(mut db: bsqlite.Database, secret: str, data: [u8], replace: bool, db_path: str) -> BackupResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
-    let archive = try { zip.Archive.from_bytes(data)? } catch { _ => return BackupResult { ok: false, message: "That file isn't a backup this app can read." } }
-    let manifest_bytes = try { archive.bytes("manifest.json", zip.Options.default())? } catch { _ => return BackupResult { ok: false, message: "That zip isn't a backup from this app." } }
-    let manifest = try { std.bytes.to_str(manifest_bytes.view_of())? } catch { _ => return BackupResult { ok: false, message: "That zip isn't a backup from this app." } }
-    let format = json_get_u64(manifest, "format") ?? return BackupResult { ok: false, message: "That zip isn't a backup from this app." }
-    if format > 1 { return BackupResult { ok: false, message: "That backup is from a newer version of the app. Update this server first." } }
-    if user_count(mut db) > 0 && !replace {
-        return BackupResult { ok: false, message: "This server already has accounts. Restore only goes onto a fresh install." }
-    }
-    let db_bytes = try { archive.bytes("database.sqlite3", zip.Options.default())? } catch { _ => return BackupResult { ok: false, message: "That backup has no database." } }
-    let tmp = "storage/restore-tmp-${unix_now()}.sqlite3"
-    try { std.sys.Fs.write(tmp, db_bytes)? } catch { _ => return BackupResult { ok: false, message: "Couldn't write the restored database." } }
-    let check = try { open_db(tmp)? } catch { _ => return BackupResult { ok: false, message: "The database in that backup is damaged." } }
-    let integrity = try { let _ = exec0_fail(mut check, "PRAGMA integrity_check")?; true } catch { _ => false }
-    close_db(move check)
-    if !integrity { return BackupResult { ok: false, message: "The database in that backup is damaged." } }
-    let final_tmp = tmp
-    let probe = try { open_db(tmp)? } catch { _ => return BackupResult { ok: false, message: "The database in that backup is damaged." } }
-    if is_rails_db(mut probe) {
-        let converted = "storage/restore-converted-${unix_now()}.sqlite3"
-        let ok = convert_rails_db(mut probe, converted)
-        close_db(move probe)
-        if !ok { return BackupResult { ok: false, message: "That file isn't a backup this app can read." } }
-        final_tmp = converted
-    } else {
-        close_db(move probe)
-    }
-    let safety_note = ""
-    if user_count(mut db) > 0 {
-        try { std.sys.Fs.make_dir_all("storage/backups")? } catch { _ => () }
-        let safety = "storage/backups/before-restore-${unix_now()}.sqlite3"
-        exec_ignore(mut db, "VACUUM INTO '${safety}'", Vec.new<bsqlite.OwnedVal>())
-        safety_note = " What was here before is saved as ${safety} in storage/backups."
-    }
-    try { std.sys.Fs.rename(final_tmp, db_path)? } catch { _ => return BackupResult { ok: false, message: "Couldn't replace the database." } }
-    let new_db = try { open_db(db_path)? } catch { _ => return BackupResult { ok: false, message: "Couldn't open the restored database." } }
-    try { migrate(mut new_db)? } catch { _ => () }
-    let cleared_smtp = false
-    let raw_settings = try { query_rows0(mut new_db, "SELECT key FROM settings")? } catch { _ => Vec.new<Vec<bsqlite.OwnedVal>>() }
-    for row in raw_settings {
-        let key = v_text(row, 0)
-        if setting_get(mut new_db, secret, key).is_none() && setting_raw(mut new_db, key).is_some() {
-            if key == "smtp_password" { cleared_smtp = true }
-            exec_ignore(mut new_db, "DELETE FROM settings WHERE key = ?1", [p_text(key)])
-        }
-    }
-    let people = user_count(mut new_db)
-    let spaces = count_rows(mut new_db, "SELECT COUNT(*) FROM spaces")
-    close_db(move new_db)
-    let smtp_note = if cleared_smtp { " Enter the email (SMTP) password again in Admin > Settings." } else { "" }
-    BackupResult { ok: true, message: "Restored ${people} ${pluralize(people, "person", "people")} in ${spaces} ${pluralize(spaces, "space", "spaces")}. Sign in as usual.${smtp_note}${safety_note}" }
 }

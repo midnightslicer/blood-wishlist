@@ -1,5 +1,11 @@
 namespace blood_wishlist
 
+// Database: connections, row helpers, and migrations.
+//
+// Every request opens its own connection: single-instance, and
+// `bsqlite.Database` is linear. Secret-key handling lives in
+// db/secrets.blood.
+
 /// Opens (creating if needed) the SQLite file. Every request opens its own
 /// connection: single-instance, and `bsqlite.Database` is linear.
 pub fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -127,54 +133,4 @@ pub fn migrate(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Er
     let _ = exec0_fail(mut db, "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER, csrf TEXT, data TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")?
     let _ = exec0_fail(mut db, "CREATE TABLE IF NOT EXISTS rate_limits (visitor TEXT NOT NULL, action TEXT NOT NULL, window_start INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (visitor, action))")?
     ()
-}
-
-/// Secret key base: `$SECRET_KEY_BASE`, else a file under `storage/`.
-/// Generates and persists one on first boot (as the Rails entrypoint does).
-pub fn secret_key_base(path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
-    match std.sys.Env.var("SECRET_KEY_BASE") {
-        .Some(v) => if !v.trim().is_empty() { return v },
-        .None => (),
-    }
-    let existing = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
-    if !existing.trim().is_empty() { return existing.trim() }
-    let generated = try { random_token(48)? } catch { _ => "blood-wishlist-dev-secret" }
-    try { std.sys.write_text(path, "${generated}\n")? } catch { _ => () }
-    generated
-}
-
-fn enc_key(secret: str) -> [u8; 32] {
-    let b: [u8] = secret
-    std.crypto.sha256(b)
-}
-
-/// Encrypt a setting/secret with AES-256-GCM; stores `nonce || ciphertext`.
-pub fn encrypt_value(secret: str, plain: str) -> Option<Vec<u8>> needs { std.sys.Random } {
-    let nonce = try { random_bytes(12)? } catch { _ => return .None }
-    let nonce_arr: [u8; 12] = [0u8; 12]
-    for i in 0..12 { nonce_arr[i] = nonce[i] }
-    let pb: [u8] = plain
-    let out_buf = std.bytes.Bytes.new()
-    try {
-        std.crypto.aes_gcm_seal(enc_key(secret), nonce_arr, [], pb, mut out_buf)?
-    } catch { _ => return .None }
-    let sealed = Vec.with_capacity(out_buf.len())
-    for b in out_buf.view_of() { sealed.push(b) }
-    let out = Vec.with_capacity(12 + sealed.len())
-    for b in nonce { out.push(b) }
-    for b in sealed { out.push(b) }
-    .Some(out)
-}
-
-pub fn decrypt_value(secret: str, stored: [u8]) -> Option<str> {
-    if stored.len() < 12 + 16 { return .None }
-    let nonce_arr: [u8; 12] = [0u8; 12]
-    for i in 0..12 { nonce_arr[i] = stored[i] }
-    let ct = Vec.with_capacity(stored.len() - 12)
-    for i in 12..stored.len() { ct.push(stored[i]) }
-    let out_buf = std.bytes.Bytes.new()
-    try {
-        std.crypto.aes_gcm_open(enc_key(secret), nonce_arr, [], ct.view_of(), mut out_buf)?
-    } catch { _ => return .None }
-    try { .Some(std.bytes.to_str(out_buf.view_of())?) } catch { _ => .None }
 }

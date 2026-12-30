@@ -1,0 +1,143 @@
+namespace blood_wishlist
+
+// Utilities: multipart form bodies, form-pair lookups, and
+// naive JSON field reads.
+
+pub fn form_get(pairs: [(str, str)], key: str) -> Option<str> {
+    for (k, v) in pairs {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+pub fn form_get_or(pairs: [(str, str)], key: str, dflt: str) -> str {
+    form_get(pairs, key) ?? dflt
+}
+
+pub fn form_get_i64(pairs: [(str, str)], key: str) -> Option<i64> {
+    match form_get(pairs, key) {
+        .Some(v) => parse_i64_safe(v),
+        .None => .None,
+    }
+}
+
+pub struct Part {
+    name: str,
+    filename: Option<str>,
+    content_type: str,
+    data: Vec<u8>,
+}
+
+pub fn parse_multipart(body: [u8], boundary: str) -> Vec<Part> {
+    let delim = "--$boundary"
+    let out = Vec.new<Part>()
+    let pos: u64 = 0
+    loop {
+        let delim_b: [u8] = delim
+    let idx = find_subslice(body, pos, delim_b) ?? break
+        let start = idx + delim.len()
+        if start + 1 < body.len() && body[start] == 45 && body[start + 1] == 45 { break }
+        if start + 1 < body.len() && body[start] == 13 && body[start + 1] == 10 { start += 2 }
+        let hdr_end = find_subslice(body, start, [13, 10, 13, 10]) ?? break
+        let headers = std.bytes.to_str(body[start..hdr_end]) ?? ""
+        let name = ""
+        let filename: Option<str> = .None
+        let ctype = "application/octet-stream"
+        for line in headers.split("\r\n") {
+            if line.starts_with("Content-Disposition:") {
+                name = disposition_param(line, "name")
+                filename = disposition_param_opt(line, "filename")
+            } else if line.starts_with("Content-Type:") {
+                ctype = line["Content-Type:".len()..line.len()].clone().trim()
+            }
+        }
+        let data_start = hdr_end + 4
+        let next = find_subslice(body, data_start, delim_b) ?? break
+        let data_end = next
+        if data_end >= 2 && body[data_end - 2] == 13 && body[data_end - 1] == 10 { data_end -= 2 }
+        let data = Vec.with_capacity(data_end - data_start)
+        for i in data_start..data_end { data.push(body[i]) }
+        out.push(Part { name, filename, content_type: ctype, data })
+        pos = next
+    }
+    out
+}
+
+pub fn find_subslice(hay: [u8], from: u64, needle: [u8]) -> Option<u64> {
+    if needle.is_empty() || hay.len() < needle.len() { return .None }
+    let i = from
+    while i + needle.len() <= hay.len() {
+        let ok = true
+        for j in 0..needle.len() {
+            if hay[i + j] != needle[j] { ok = false; break }
+        }
+        if ok { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn disposition_param(header: str, key: str) -> str {
+    disposition_param_opt(header, key) ?? ""
+}
+
+pub fn disposition_param_opt(header: str, key: str) -> Option<str> {
+    let needle = "$key=\""
+    let idx = header.find(needle) ?? return .None
+    let start = idx + needle.len()
+    let end = header.find_from("\"", start) ?? return .None
+    .Some(header[start..end].clone())
+}
+
+/// Naive JSON string-field extraction: first `"key": "value"` with \\ escapes decoded.
+pub fn json_get_string(json: str, key: str) -> Option<str> {
+    let needle = "\"$key\""
+    let idx = json.find(needle) ?? return .None
+    let i = idx + needle.len()
+    while i < json.len() && (json.byte(i) == 32 || json.byte(i) == 9 || json.byte(i) == 10 || json.byte(i) == 13) { i += 1 }
+    if i >= json.len() || json.byte(i) != 58 { return .None }
+    i += 1
+    while i < json.len() && (json.byte(i) == 32 || json.byte(i) == 9 || json.byte(i) == 10 || json.byte(i) == 13) { i += 1 }
+    if i >= json.len() || json.byte(i) != 34 { return .None }
+    i += 1
+    let out = ""
+    while i < json.len() {
+        let b = json.byte(i)
+        if b == 34 { return .Some(out) }
+        if b == 92 && i + 1 < json.len() {
+            let n = json.byte(i + 1)
+            if n == 110 { out.push_char('\n'); i += 2 }
+            else if n == 116 { out.push_char('\t'); i += 2 }
+            else if n == 114 { out.push_char('\r'); i += 2 }
+            else if n == 117 && i + 5 < json.len() {
+                let hex = json[i + 2..i + 6].clone()
+                let code = parse_i64_safe("0x$hex") ?? return .None
+                out.push_char(std.text.Char.check(code.to_u32()) ?? '?')
+                i += 6
+            }
+            else { out.push_char(char_of_byte(n)); i += 2 }
+            continue
+        }
+        out.push_char(char_of_byte(b))
+        i += 1
+    }
+    .None
+}
+
+pub fn json_get_bool(json: str, key: str) -> Option<bool> {
+    let needle = "\"$key\""
+    let idx = json.find(needle) ?? return .None
+    let rest = json[idx + needle.len()..json.len()].clone()
+    if rest.contains("true") { .Some(true) } else if rest.contains("false") { .Some(false) } else { .None }
+}
+
+pub fn json_get_u64(json: str, key: str) -> Option<u64> {
+    let needle = "\"$key\""
+    let idx = json.find(needle) ?? return .None
+    let i = idx + needle.len()
+    while i < json.len() && (json.byte(i) == 32 || json.byte(i) == 9 || json.byte(i) == 10 || json.byte(i) == 13 || json.byte(i) == 58) { i += 1 }
+    let start = i
+    while i < json.len() && std.text.is_ascii_digit(json.byte(i)) { i += 1 }
+    if start == i { return .None }
+    parse_u64_safe(json[start..i].clone())
+}
